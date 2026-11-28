@@ -40,6 +40,7 @@ export type RedactionAPI = {
   onPreferencesChanged: (callback: (snapshot: PreferenceSnapshot, reset: boolean) => void) => void;
   openSettings: (section?: SettingsSection) => Promise<void>;
   onSettingsSection: (callback: (section: SettingsSection) => void) => void;
+  confirmSettingsClose: () => void;
   settingsInfo: () => Promise<{ version: string; update: UpdateStatus; backends: (Backend | 'auto')[]; inference: InferenceStatus }>;
   onInferenceStatus: (callback: (status: InferenceStatus) => void) => void;
   checkUpdates: () => Promise<void>;

@@ -306,9 +306,9 @@ dialog {
   padding: 0; border: 1px solid var(--edge); border-radius: 12px; box-shadow: 0 12px 40px #17284a30;
 }
 dialog::backdrop { background: #17284a40; }
-.close-workspace-dialog { width: min(410px, calc(100vw - 36px)); }
-.close-workspace-dialog .dialog-form { gap: 14px; padding: 18px; }
-.close-workspace-dialog #close-description { color: var(--muted); }
+.confirm-close-dialog { width: min(410px, calc(100vw - 36px)); }
+.confirm-close-dialog .dialog-form { gap: 14px; padding: 18px; }
+#close-description { color: var(--muted); }
 .dialog-form { display: grid; gap: 9px; padding: 15px; }
 .dialog-form label { display: grid; gap: 5px; color: var(--muted); font-size: 13px; }
 .project-password-dialog { width: min(430px, calc(100vw - 36px)); }

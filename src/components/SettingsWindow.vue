@@ -51,6 +51,7 @@ const version = ref('');
 const update = shallowRef<UpdateStatus>({ kind: 'idle' });
 const license = ref('');
 const licenseDialog = ref<HTMLDialogElement>();
+const closeDialog = ref<HTMLDialogElement>();
 const deviceTooltip = ref<HTMLElement>();
 let deviceTooltipTimer: number | undefined;
 
@@ -103,8 +104,13 @@ api.onPreferencesChanged(apply);
 api.onSettingsSection(next => { section.value = next; });
 api.onUpdateStatus(status => { update.value = status; });
 api.onInferenceStatus(status => { inference.value = status; });
+api.onConfirmClose(() => {
+  if (!dirty.value || saving.value) return api.confirmSettingsClose();
+  if (closeDialog.value?.open) return;
+  hideDeviceTooltip();
+  closeDialog.value?.showModal();
+});
 onMounted(async () => {
-  window.addEventListener('beforeunload', confirmClose);
   window.addEventListener('resize', hideDeviceTooltip);
   try {
     const [snapshot, info] = await Promise.all([api.preferences(), api.settingsInfo()]);
@@ -117,16 +123,9 @@ onMounted(async () => {
   } catch (failure) { error.value = prettyError(failure); }
 });
 onUnmounted(() => {
-  window.removeEventListener('beforeunload', confirmClose);
   window.removeEventListener('resize', hideDeviceTooltip);
   hideDeviceTooltip();
 });
-
-function confirmClose(event: BeforeUnloadEvent) {
-  if (!dirty.value || saving.value) return;
-  event.preventDefault();
-  event.returnValue = '';
-}
 
 async function saveSettings() {
   commitCpuThreadInput();
@@ -371,6 +370,15 @@ function showLicense() {
       </footer>
     </div>
   </main>
+  <dialog ref="closeDialog" class="confirm-close-dialog" aria-labelledby="settings-close-title">
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-heading"><h2 id="settings-close-title">要放弃未应用的设置吗？</h2></div>
+      <div class="dialog-actions">
+        <button type="button" class="button" @click="api.confirmSettingsClose()">放弃修改</button>
+        <button type="submit" class="button primary" autofocus>继续编辑</button>
+      </div>
+    </form>
+  </dialog>
   <dialog ref="licenseDialog" class="settings-license" aria-labelledby="license-title">
     <form method="dialog" class="dialog-form">
       <div class="dialog-heading"><h2 id="license-title">开源许可</h2></div>

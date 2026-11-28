@@ -297,7 +297,7 @@ defineExpose({ projectBusy, projectAction, unlock: (title: string) => showPasswo
     </form>
   </dialog>
 
-  <dialog ref="closeDialog" class="close-workspace-dialog" aria-labelledby="close-title" aria-describedby="close-description"
+  <dialog ref="closeDialog" class="confirm-close-dialog" aria-labelledby="close-title" aria-describedby="close-description"
     @cancel.prevent="!projectBusy && closeDialog?.close()">
     <div class="dialog-form">
       <div class="dialog-heading"><h2 id="close-title">{{ sourceDirty ? '原文有未应用的修改' : '保存项目修改？' }}</h2></div>

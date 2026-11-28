@@ -236,6 +236,40 @@ test('手动设备报错后保留材料及其偏好', async t => {
   assert.match(await project.page.locator('#source-text').textContent(), /13800138000/u);
 });
 
+test('关闭设置时可在应用内继续编辑或放弃修改', async t => {
+  const project = await open(t, {model: false});
+  const settings = await settingsWindow(project, 'habits');
+  const window = await project.app.browserWindow(settings);
+  const remember = settings.getByRole('checkbox', {name: '记忆上次打开的文件夹'});
+  const confirmation = role(settings, '要放弃未应用的设置吗？');
+  await remember.check();
+  const requestClose = () => window.evaluate(window => window.close());
+
+  await requestClose();
+  await confirmation.waitFor();
+  await settings.keyboard.press('Escape');
+  await confirmation.waitFor({state: 'hidden'});
+  assert.equal(await remember.isChecked(), true);
+
+  await requestClose();
+  await channel(confirmation, '继续编辑').click();
+  await confirmation.waitFor({state: 'hidden'});
+  assert.equal(await remember.isChecked(), true);
+
+  await requestClose();
+  await Promise.all([settings.waitForEvent('close'), channel(confirmation, '放弃修改').click()]);
+  const reopened = await settingsWindow(project, 'habits');
+  const reopenedRemember = reopened.getByRole('checkbox', {name: '记忆上次打开的文件夹'});
+  await reopenedRemember.waitFor();
+  assert.equal(await reopenedRemember.isChecked(), false);
+
+  await reopenedRemember.check();
+  await channel(reopened, '应用').click();
+  await reopened.getByText('设置已应用。').waitFor();
+  const reopenedWindow = await project.app.browserWindow(reopened);
+  await Promise.all([reopened.waitForEvent('close'), reopenedWindow.evaluate(window => window.close())]);
+});
+
 test('无模型时可应用偏好，重启可读，更新提醒可打开更新页', async t => {
   const project = await open(t, {model: false});
   const settings = await settingsWindow(project, 'inference');

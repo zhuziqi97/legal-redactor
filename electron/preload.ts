@@ -22,6 +22,7 @@ const api: RedactionAPI = {
   onSettingsSection: (callback) => {
     ipcRenderer.on('redaction:settings-section', (_event: unknown, section) => callback(section));
   },
+  confirmSettingsClose: () => ipcRenderer.send('redaction:confirm-settings-close'),
   settingsInfo: () => ipcRenderer.invoke('redaction:settings-info'),
   onInferenceStatus: (callback) => {
     ipcRenderer.on('redaction:inference-status', (_event: unknown, status) => callback(status));

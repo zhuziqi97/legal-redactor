@@ -495,11 +495,15 @@ function openSettings(section?: SettingsSection) {
   settingsWindow = window;
   window.removeMenu();
   window.on('page-title-updated', event => event.preventDefault());
-  window.webContents.on('will-prevent-unload', event => {
-    const choice = dialog.showMessageBoxSync(window, {
-      type: 'question', message: '要放弃未应用的设置吗？', buttons: ['继续编辑', '放弃修改'], defaultId: 0, cancelId: 0,
-    });
-    if (choice === 1) event.preventDefault();
+  let closeConfirmed = false;
+  window.on('close', event => {
+    if (closeConfirmed || window.webContents.isLoadingMainFrame() || window.webContents.isCrashed()) return;
+    event.preventDefault();
+    window.webContents.send('redaction:confirm-close');
+  });
+  window.webContents.ipc.on('redaction:confirm-settings-close', () => {
+    closeConfirmed = true;
+    window.close();
   });
   window.once('ready-to-show', () => {
     if (settingsTarget) window.webContents.send('redaction:settings-section', settingsTarget);
