@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile, appendFile} = require('node:fs/promises');
+const {cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, appendFile} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const {join, resolve} = require('node:path');
 const {before, after, test} = require('node:test');
@@ -234,6 +234,80 @@ test('手动设备报错后保留材料及其偏好', async t => {
   assert.ok((await project.ops()).includes('predict:webgpu'));
   assert.ok(!(await project.ops()).some(value => value.endsWith(':cpu')));
   assert.match(await project.page.locator('#source-text').textContent(), /13800138000/u);
+});
+
+test('添加材料前在应用内确认，取消后保留表单', async t => {
+  const {page} = await open(t, {provider: 'cpu'});
+  await add(page, '已有材料');
+  await output(page).getByText(/【电话/u).first().waitFor();
+  const confirmation = role(page, '原文有未应用的修改');
+  await channel(page, '编辑原文').click();
+  await page.getByRole('textbox', {name: '编辑材料原文'}).fill('尚未应用的草稿');
+  await add(page, '新增材料', '新增材料的正文。');
+  await confirmation.getByText('要放弃修改并添加新材料吗？').waitFor();
+  await channel(confirmation, '取消').click();
+  const importer = role(page, '添加文本材料');
+  await importer.waitFor();
+  assert.equal(await importer.locator('textarea').inputValue(), '新增材料的正文。');
+  await channel(importer, '添加并识别').click();
+  await channel(confirmation, '放弃并添加').click();
+  await importer.waitFor({state: 'hidden'});
+  await page.locator('#source-text').getByText('新增材料的正文。').waitFor();
+});
+
+test('项目覆盖确认取消后保留原文件和保存表单，确认后才替换', async t => {
+  const {app, page, directory} = await open(t, {provider: 'cpu'});
+  await app.evaluate(({dialog}, path) => {
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [path]});
+  }, directory);
+  const path = join(directory, '已有项目.lrproj');
+  const previous = Buffer.from('已有文件的内容');
+  await writeFile(path, previous);
+  await add(page, '准备保存的材料');
+  await output(page).getByText(/【电话/u).first().waitFor();
+  await viaMenu(app, '保存项目');
+  const save = role(page, '保存项目');
+  await save.getByLabel('文件名').fill('已有项目');
+  await channel(save, '更改…').click();
+  await save.getByText(directory, {exact: true}).waitFor();
+  const button = channel(save, '保存');
+  const confirmation = role(page, '要替换已有的项目文件吗？');
+  await button.click();
+  await confirmation.getByText(path, {exact: true}).waitFor();
+  await page.keyboard.press('Enter');
+  await confirmation.waitFor({state: 'hidden'});
+  assert.equal(await save.getByLabel('文件名').inputValue(), '已有项目');
+  assert.deepEqual(await readFile(path), previous);
+  await button.click();
+  await channel(confirmation, '替换').click();
+  await page.locator('#redact-panel').getByText('项目已保存', {exact: true}).waitFor();
+  const {state} = await require('../build/project-file.cjs').readProject(path);
+  assert.equal(state.materials[0].title, '准备保存的材料');
+});
+
+test('启动时在应用内提示不可用设备并可跳转到推理设置', async t => {
+  const unavailable = 'webgpu:missing-device';
+  const {app, page, settings} = await open(t, {provider: unavailable});
+  const confirmation = role(page, '所选推理设备不可用');
+  await confirmation.waitFor();
+  const [inference] = await Promise.all([app.waitForEvent('window'), channel(confirmation, '重新选择').click()]);
+  await inference.getByRole('heading', {name: '推理设置'}).waitFor();
+  assert.equal(JSON.parse(await readFile(settings, 'utf8')).inference.provider, unavailable);
+});
+
+test('视图设置保存失败时在窗口内提示并保留原值', async t => {
+  const {app, page, settings} = await open(t);
+  await page.getByRole('heading', {name: '法律文档脱敏'}).waitFor();
+  await rename(settings, settings + '.bak');
+  await mkdir(settings);
+  await app.evaluate(({BrowserWindow, Menu}) => {
+    const item = Menu.getApplicationMenu().getMenuItemById('view-lineNumbers');
+    item.click({}, BrowserWindow.getAllWindows()[0], {});
+  });
+  const confirmation = role(page, '无法保存视图设置。');
+  await channel(confirmation, '知道了').click();
+  await confirmation.waitFor({state: 'hidden'});
+  assert.equal(await page.evaluate(async () => (await window.redaction.preferences()).settings.view.lineNumbers), false);
 });
 
 test('关闭设置时可在应用内继续编辑或放弃修改', async t => {
@@ -568,11 +642,14 @@ test('按类别和材料搜索映射，保留原文位置和脱敏输出', async
   const firstMaterial = page.locator('.material-row').filter({hasText:'初次笔录'});
   await channel(page, '编辑原文').click();
   await page.getByRole('textbox', {name:'编辑材料原文'}).fill('尚未应用的修改');
-  page.once('dialog', dialog => dialog.dismiss());
+  const discard = role(page, '原文有未应用的修改');
   await firstMaterial.click();
+  await discard.getByText('要放弃修改并切换材料吗？').waitFor();
+  await page.keyboard.press('Escape');
+  await discard.waitFor({state:'hidden'});
   assert.equal(await page.getByRole('textbox', {name:'编辑材料原文'}).inputValue(), '尚未应用的修改');
-  page.once('dialog', dialog => dialog.accept());
   await firstMaterial.click();
+  await channel(discard, '放弃并切换').click();
   await firstMaterial.and(page.locator('[aria-current="page"]')).waitFor();
 
   await scope.selectOption('current');

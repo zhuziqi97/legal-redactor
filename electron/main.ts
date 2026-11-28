@@ -137,7 +137,6 @@ const { analyze, cancelAnalysis, runEngine, stopWorker, inferenceStatus, selecte
   createAnalysis({
     nativeModel, rulesOnly, preference: () => preferences.value.inference, diagnose,
     statusChanged: status => broadcast('redaction:inference-status', status),
-    chooseDevice: () => openSettings('inference'),
     idleReleaseMs: (!app.isPackaged && Number(process.env.REDACTOR_INFERENCE_IDLE_MS)) || 300_000,
     inferenceTimeouts: timeoutOverride > 0
       ? { prepareMs: timeoutOverride, firstPredictMs: timeoutOverride, predictMs: timeoutOverride }
@@ -520,9 +519,12 @@ function projectMenu(label: string, accelerator: string | undefined, command: Pr
 function viewMenu(key: ViewSwitch): Electron.MenuItemConstructorOptions {
   return {
     id: 'view-' + key, label: viewLabels[key], type: 'checkbox', checked: preferences.value.view[key],
-    click(item: { checked: boolean }) {
+    click(item, owner) {
       const checked = item.checked;
-      void changePreferences(next => { next.view[key] = checked; }).catch(() => dialog.showErrorBox('视图设置', '无法保存视图设置。'));
+      const window = owner instanceof BrowserWindow ? owner : BrowserWindow.getFocusedWindow();
+      void changePreferences(next => { next.view[key] = checked; }).catch(() => {
+        if (window && !window.isDestroyed()) window.webContents.send('redaction:view-save-failed');
+      });
     },
   };
 }
@@ -579,7 +581,10 @@ if (app.requestSingleInstanceLock()) {
       ] },
     ]));
     const workspace = openWindow(undefined, true);
-    void detectEnvironment(workspace);
+    const readyToShow = new Promise<void>(resolve => workspace.once('ready-to-show', resolve));
+    void Promise.all([detectEnvironment(), readyToShow]).then(() => {
+      if (!workspace.isDestroyed() && !selectedDevice()) workspace.webContents.send('redaction:inference-unavailable');
+    });
     app.on('browser-window-focus', () => { void automaticCheck(); });
     void automaticCheck();
   });

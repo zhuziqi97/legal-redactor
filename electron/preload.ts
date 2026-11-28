@@ -6,6 +6,9 @@ const api: RedactionAPI = {
   onWindowTitle: callback => {
     ipcRenderer.on('redaction:window-title', (_event, title: string) => callback(title));
   },
+  onViewSaveFailed: callback => {
+    ipcRenderer.on('redaction:view-save-failed', () => callback());
+  },
   runWindowMenu: (menu, item) => ipcRenderer.invoke('redaction:window-menu', menu, item),
   open: (mode?: 'restore') => ipcRenderer.invoke('redaction:open', mode),
   onWordExtracting: (callback: () => void) => ipcRenderer.on('redaction:word-extracting', () => callback()),
@@ -27,6 +30,9 @@ const api: RedactionAPI = {
   onInferenceStatus: (callback) => {
     ipcRenderer.on('redaction:inference-status', (_event: unknown, status) => callback(status));
   },
+  onInferenceUnavailable: callback => {
+    ipcRenderer.on('redaction:inference-unavailable', () => callback());
+  },
   checkUpdates: () => ipcRenderer.invoke('redaction:check-updates'),
   onUpdateStatus: (callback) => {
     ipcRenderer.on('redaction:update-status', (_event: unknown, status) => callback(status));
@@ -37,6 +43,10 @@ const api: RedactionAPI = {
   openProject: (password?: string | null) => ipcRenderer.invoke('redaction:open-project', password),
   saveProject: (password?: string | null, destination?: import('./contract.js').ProjectDestination) =>
     ipcRenderer.invoke('redaction:save-project', password, destination),
+  onProjectReplaceRequested: callback => {
+    ipcRenderer.on('redaction:project-replace-requested', (_event, path: string) => callback(path));
+  },
+  respondToProjectReplace: accepted => ipcRenderer.send('redaction:project-replace-response', accepted),
   projectSaveStatus: () => ipcRenderer.invoke('redaction:project-save-status'),
   pickProjectDirectory: (directory: string) => ipcRenderer.invoke('redaction:project-save-directory', directory),
   onProjectCommand: (callback) => {

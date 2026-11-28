@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DecisionDialog from './DecisionDialog.vue';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { prettyError, type Workspace } from '../model';
 
@@ -219,6 +220,14 @@ async function submitProjectPassword() {
   }
 }
 
+const replaceDialog = ref<InstanceType<typeof DecisionDialog>>();
+api.onProjectReplaceRequested(async path => {
+  const accepted = await replaceDialog.value?.ask({
+    title: '要替换已有的项目文件吗？', detail: path, accept: '替换', cancel: '取消', focusCancel: true,
+  });
+  api.respondToProjectReplace(accepted === true);
+});
+
 api.onProjectCommand(command => {
   if (document.querySelector('dialog[open]')) return;
   if (command === 'password') void manageProjectPassword();
@@ -236,6 +245,7 @@ defineExpose({ projectBusy, projectAction, unlock: (title: string) => showPasswo
 </script>
 
 <template>
+  <DecisionDialog ref="replaceDialog" />
   <dialog ref="passwordDialog" class="project-password-dialog" aria-labelledby="project-password-title"
     :class="{'project-save-dialog': passwordPrompt?.kind === 'save'}"
     @cancel.prevent="!projectBusy && closePasswordPrompt(true)">

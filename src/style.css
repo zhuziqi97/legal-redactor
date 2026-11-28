@@ -309,6 +309,7 @@ dialog::backdrop { background: #17284a40; }
 .confirm-close-dialog { width: min(410px, calc(100vw - 36px)); }
 .confirm-close-dialog .dialog-form { gap: 14px; padding: 18px; }
 #close-description { color: var(--muted); }
+.decision-detail { color: var(--muted); overflow-wrap: anywhere; }
 .dialog-form { display: grid; gap: 9px; padding: 15px; }
 .dialog-form label { display: grid; gap: 5px; color: var(--muted); font-size: 13px; }
 .project-password-dialog { width: min(430px, calc(100vw - 36px)); }

@@ -4,7 +4,7 @@ import type { InferenceDevice, InferenceStatus } from '../engine/inference-devic
 import type { Preferences } from '../engine/preferences.js';
 import type { Request } from '../engine/workspace-types.js';
 import type { Prediction } from '../engine/model.js';
-const { dialog, utilityProcess } = require('electron') as typeof import('electron');
+const { utilityProcess } = require('electron') as typeof import('electron');
 const { existsSync } = require('node:fs') as typeof import('node:fs');
 const { availableParallelism } = require('node:os') as typeof import('node:os');
 const { join } = require('node:path') as typeof import('node:path');
@@ -20,12 +20,11 @@ type AnalysisDependencies = {
   preference: () => Preferences['inference'];
   diagnose: (record: Record<string, unknown>) => void;
   statusChanged: (status: InferenceStatus) => void;
-  chooseDevice: () => void;
   idleReleaseMs: number;
   inferenceTimeouts: { prepareMs: number; firstPredictMs: number; predictMs: number };
 };
 
-function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusChanged, chooseDevice, idleReleaseMs,
+function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusChanged, idleReleaseMs,
   inferenceTimeouts}: AnalysisDependencies) {
   const nativeEnabled = !!nativeModel && existsSync(join(nativeModel, 'otter.onnx'));
 
@@ -89,7 +88,7 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
     statusChanged(inferenceStatus());
   }
 
-  async function probeEnvironment(window: Electron.BrowserWindow) {
+  async function probeEnvironment() {
     const started = performance.now();
     const allowed = new Set(inferenceBackends(process.platform, process.arch));
     try {
@@ -102,11 +101,6 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
     }
     environmentDetected = true;
     publishInferenceStatus();
-    if (!selectedDevice() && !window.isDestroyed()) {
-      void dialog.showMessageBox(window, {
-        type: 'warning', message: '所选推理设备不可用', buttons: ['重新选择', '稍后'], defaultId: 0, cancelId: 1,
-      }).then(({ response }) => { if (response === 0) chooseDevice(); });
-    }
   }
 
   const inferencePending = new Map<number, InferencePending>();
@@ -423,8 +417,8 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
     }
   }
 
-  function detectEnvironment(window: Electron.BrowserWindow) {
-    environmentReady = probeEnvironment(window);
+  function detectEnvironment() {
+    environmentReady = probeEnvironment();
     return environmentReady;
   }
 

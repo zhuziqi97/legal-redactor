@@ -2,6 +2,7 @@
 import { nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import type { WindowChrome } from '../../electron/contract';
 import { defaultPreferences } from '../../engine/preferences';
+import DecisionDialog from './DecisionDialog.vue';
 
 const props = defineProps<{ isSettings: boolean }>();
 const api = window.redaction;
@@ -9,6 +10,10 @@ const title = ref(props.isSettings ? '设置' : '未命名项目');
 const mac = ref(false);
 const menus = shallowRef<WindowChrome['menus']>([]);
 const view = shallowRef(defaultPreferences().view);
+const viewErrorDialog = ref<InstanceType<typeof DecisionDialog>>();
+api.onViewSaveFailed(() => {
+  void viewErrorDialog.value?.ask({ title: '无法保存视图设置。', accept: '知道了' });
+});
 const menuBar = ref<HTMLElement>();
 const active = ref(0);
 const opened = ref(-1);
@@ -94,6 +99,7 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <DecisionDialog ref="viewErrorDialog" />
   <header class="title-bar">
     <div class="title-bar-start">
       <img v-if="!mac && !isSettings" class="title-bar-icon" src="/legal-redactor-icon.png" alt="">

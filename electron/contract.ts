@@ -33,6 +33,7 @@ export type EngineReply<R extends EngineRequest> = EngineReplies[R['op']];
 export type RedactionAPI = {
   windowChrome: () => Promise<WindowChrome>;
   onWindowTitle: (callback: (title: string) => void) => void;
+  onViewSaveFailed: (callback: () => void) => void;
   runWindowMenu: (menu: number, item: number) => Promise<void>;
   preferences: () => Promise<PreferenceSnapshot>;
   changePreferences: (patch: PreferencePatch) => Promise<PreferenceSnapshot>;
@@ -43,6 +44,7 @@ export type RedactionAPI = {
   confirmSettingsClose: () => void;
   settingsInfo: () => Promise<{ version: string; update: UpdateStatus; backends: (Backend | 'auto')[]; inference: InferenceStatus }>;
   onInferenceStatus: (callback: (status: InferenceStatus) => void) => void;
+  onInferenceUnavailable: (callback: () => void) => void;
   checkUpdates: () => Promise<void>;
   onUpdateStatus: (callback: (status: UpdateStatus) => void) => void;
   openProductLink: (target: 'homepage' | 'release' | 'download') => Promise<void>;
@@ -54,6 +56,8 @@ export type RedactionAPI = {
   initialProject: () => Promise<ProjectOpening | { warning: string }>;
   openProject: (password?: string | null) => Promise<ProjectOpening>;
   saveProject: (password?: string | null, destination?: ProjectDestination) => Promise<ProjectSaveResult>;
+  onProjectReplaceRequested: (callback: (path: string) => void) => void;
+  respondToProjectReplace: (accepted: boolean) => void;
   projectSaveStatus: () => Promise<ProjectSaveStatus>;
   pickProjectDirectory: (directory: string) => Promise<string | null>;
   onProjectCommand: (callback: (command: ProjectCommand) => void) => void;

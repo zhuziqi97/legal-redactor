@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 
 import AdjustmentPanel from './components/AdjustmentPanel.vue';
 import AliasPanel from './components/AliasPanel.vue';
 import DocumentReader from './components/DocumentReader.vue';
+import DecisionDialog from './components/DecisionDialog.vue';
 import MaterialSidebar from './components/MaterialSidebar.vue';
 import ReviewPanel from './components/ReviewPanel.vue';
 import ProjectDialogs from './components/ProjectDialogs.vue';
@@ -162,6 +163,8 @@ const notice = ref({ text: '', error: false });
 const reader = ref<InstanceType<typeof DocumentReader>>();
 const review = ref<InstanceType<typeof ReviewPanel>>();
 const importDialog = ref<HTMLDialogElement>();
+const discardSourceDialog = ref<InstanceType<typeof DecisionDialog>>();
+const unavailableDeviceDialog = ref<InstanceType<typeof DecisionDialog>>();
 const projectDialogs = ref<InstanceType<typeof ProjectDialogs>>();
 const projectBusy = computed(() => projectDialogs.value?.projectBusy ?? false);
 const materialDialog = ref<HTMLDialogElement>();
@@ -257,7 +260,7 @@ async function reveal(id: number | null) {
 async function openMaterial(id: string) {
   if (busy.value) return false;
   if (id !== material.value?.id) {
-    if (!confirmSourceSwitch()) return false;
+    if (sourceDirty.value && !await confirmSourceDiscard('switch')) return false;
     openingMaterial.value = true;
     try {
       const result = await run({ op: 'open', materialId: id });
@@ -357,6 +360,12 @@ function openSettings(section?: SettingsSection) {
   void api.openSettings(section).catch(error => announce(prettyError(error), true));
 }
 
+api.onInferenceUnavailable(async () => {
+  if (await unavailableDeviceDialog.value?.ask({ title: '所选推理设备不可用', accept: '重新选择', cancel: '稍后' })) {
+    openSettings('inference');
+  }
+});
+
 api.onWordExtracting(() => {
   if (!openingImport.value) return;
   importEncodingTitle.value = '';
@@ -435,7 +444,7 @@ function findProject(text: string) {
 }
 async function addMaterial() {
   if (busy.value || importEncodingTitle.value || !input.text.trim()) return;
-  if (!confirmSourceSwitch()) return;
+  if (sourceDirty.value && !await confirmSourceDiscard('add')) return;
   try {
     const result = await run({ op: 'add', text: input.text, title: input.title, sourcePath: input.path ?? undefined });
     endSourceEdit();
@@ -451,8 +460,12 @@ async function addMaterial() {
   identify();
 }
 
-function confirmSourceSwitch() {
-  return !sourceDirty.value || window.confirm('原文有未应用的修改。要放弃修改并切换材料吗？');
+function confirmSourceDiscard(action: 'switch' | 'add') {
+  return discardSourceDialog.value?.ask({
+    title: '原文有未应用的修改',
+    detail: action === 'switch' ? '要放弃修改并切换材料吗？' : '要放弃修改并添加新材料吗？',
+    accept: action === 'switch' ? '放弃并切换' : '放弃并添加', cancel: '取消', focusCancel: true,
+  });
 }
 
 function beginSourceEdit() {
@@ -979,6 +992,8 @@ function showEvidence(link: Evidence) {
     </main>
   </div>
 
+  <DecisionDialog ref="discardSourceDialog" />
+  <DecisionDialog ref="unavailableDeviceDialog" />
   <ProjectDialogs ref="projectDialogs" :busy="busy" :source-dirty="sourceDirty" :is-import-open="() => !!importDialog?.open"
     @busy="busy = $event" @redact="mode = 'redact'" @adopt="adoptProject" @notice="announce" />
 

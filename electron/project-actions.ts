@@ -11,6 +11,32 @@ const comparablePath = (path: string) => process.platform === 'win32' ? path.toL
 
 const projectFilter = { name: 'LegalRedactor 项目', extensions: ['lrproj'] };
 
+function confirmReplace(contents: Electron.WebContents, path: string): Promise<boolean> {
+  if (contents.isDestroyed() || contents.isCrashed()) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const ipc = contents.ipc;
+    const finish = (accepted: boolean) => {
+      ipc.off('redaction:project-replace-response', respond);
+      if (!contents.isDestroyed()) {
+        contents.off('destroyed', cancel);
+        contents.off('render-process-gone', cancel);
+        contents.off('did-start-navigation', navigate);
+      }
+      resolve(accepted);
+    };
+    const respond = (_event: Electron.IpcMainEvent, accepted: unknown) => finish(accepted === true);
+    const cancel = () => finish(false);
+    const navigate = (event: Electron.WebContentsDidStartNavigationEventParams) => {
+      if (event.isMainFrame && !event.isSameDocument) cancel();
+    };
+    ipc.once('redaction:project-replace-response', respond);
+    contents.once('destroyed', cancel);
+    contents.once('render-process-gone', cancel);
+    contents.on('did-start-navigation', navigate);
+    contents.send('redaction:project-replace-requested', path);
+  });
+}
+
 type ProjectDependencies = {
   sessions: ReadonlyMap<number, WindowSession>;
   lastProject: () => string | null;
@@ -138,11 +164,7 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
       }
       if (destination && existsSync(path)) {
         if ((await stat(path)).isDirectory()) throw new Error('此名称已被文件夹占用，请换一个文件名。');
-        const { response } = await dialog.showMessageBox(session.window, {
-          type: 'question', message: '要替换已有的项目文件吗？', detail: path,
-          buttons: ['取消', '替换'], defaultId: 0, cancelId: 0,
-        });
-        if (response !== 1) return null;
+        if (!await confirmReplace(session.window.webContents, path)) return null;
       }
       const protection = password === undefined ? session.protection : password === null ? undefined : await projectProtection(password);
       const stamp = await writeProject(path, state, protection);
