@@ -19,10 +19,10 @@ const parentPort = {
   },
 };
 const NativeOtter = {
-  async load(directory, device) {
-    requests.push([directory, device.id]);
+  async load(directory, device, cpuThreads = 0) {
+    requests.push([directory, device.id, cpuThreads]);
     if (blocked.has(device.id)) throw new Error(`${device.id} 无法初始化`);
-    return { release() {}, predict: async () => [[device.id]] };
+    return { release() {}, predict: async () => [[device.id, cpuThreads]] };
   },
 };
 runInNewContext(readFileSync(join(__dirname, '../build/inference-worker.cjs'), 'utf8'),
@@ -31,11 +31,11 @@ runInNewContext(readFileSync(join(__dirname, '../build/inference-worker.cjs'), '
     performance, process: {parentPort} });
 
 let nextId = 0;
-async function request(op, device, directory = '本机模型') {
+async function request(op, device, directory = '本机模型', cpuThreads = 0) {
   phases = [];
   const message = await new Promise(resolve => {
     response = resolve;
-    receive({data: {id: ++nextId, op, device, directory, texts: [''], labels: []}});
+    receive({data: {id: ++nextId, op, device, directory, cpuThreads, texts: [''], labels: []}});
   });
   assert.equal(message.id, nextId);
   return message;
@@ -46,12 +46,21 @@ async function request(op, device, directory = '本机模型') {
   assert.deepEqual(phases, []);
   assert.equal((await request('prepare', gpu)).result.reusedSession, false);
   assert.deepEqual(phases, ['正在加载模型']);
-  assert.deepEqual((await request('predict', gpu)).result, [[gpu.id]]);
+  assert.deepEqual((await request('predict', gpu)).result, [[gpu.id, 0]]);
   assert.equal((await request('prepare', gpu)).result.reusedSession, true);
   assert.equal((await request('prepare', secondGpu)).result.reusedSession, false);
-  assert.deepEqual((await request('predict', secondGpu)).result, [[secondGpu.id]]);
+  assert.deepEqual((await request('predict', secondGpu)).result, [[secondGpu.id, 0]]);
   assert.equal((await request('prepare', { ...gpu, id: 'cuda:unavailable' })).error, 'cuda:unavailable 无法初始化');
-  assert.deepEqual(requests, [['本机模型', gpu.id], ['本机模型', secondGpu.id], ['本机模型', 'cuda:unavailable']]);
-  assert.deepEqual((await request('predict', cpu)).result, [['cpu']]);
-  console.log('无模型环境探测、按设备复用会话、显式失败及预测路由均通过');
+  assert.deepEqual((await request('predict', cpu, '本机模型', 0)).result, [['cpu', 0]]);
+  assert.equal((await request('prepare', cpu, '本机模型', 0)).result.reusedSession, true);
+  assert.equal((await request('prepare', cpu, '本机模型', 6)).result.reusedSession, false);
+  assert.deepEqual((await request('predict', cpu, '本机模型', 6)).result, [['cpu', 6]]);
+  assert.deepEqual(requests, [
+    ['本机模型', gpu.id, 0],
+    ['本机模型', secondGpu.id, 0],
+    ['本机模型', 'cuda:unavailable', 0],
+    ['本机模型', 'cpu', 0],
+    ['本机模型', 'cpu', 6],
+  ]);
+  console.log('无模型环境探测、按设备与线程数复用会话、显式失败及预测路由均通过');
 })().catch(error => { console.error(error); process.exitCode = 1; });

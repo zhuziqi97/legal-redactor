@@ -10,9 +10,10 @@ const hold = (waiting, done) => {
   }, 20);
 };
 log('start');
-parentPort.on('message', ({data: {id, op, device, texts}}) => {
+parentPort.on('message', ({data: {id, op, device, cpuThreads, texts}}) => {
   const route = device?.backend;
-  log(route ? op + ':' + route : op);
+  const tag = route === 'cpu' && cpuThreads ? `${op}:cpu:${cpuThreads}` : route ? op + ':' + route : op;
+  log(tag);
   const reply = message => parentPort.postMessage({id, ...message});
   if (op === 'discover') {
     reply({result: {backends: ['cpu', 'webgpu'], devices: [{id: 'webgpu', backend: 'webgpu', name: 'Fixture GPU'}]}});

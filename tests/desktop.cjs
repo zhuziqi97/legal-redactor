@@ -240,8 +240,10 @@ test('无模型时可应用偏好，重启可读，更新提醒可打开更新�
   const project = await open(t, {model: false});
   const settings = await settingsWindow(project, 'inference');
   const device = settings.getByRole('combobox', {name: '推理设备'});
-  await device.locator('option[value="webgpu"]').waitFor({state: 'attached'});
-  await device.selectOption('webgpu');
+  await device.locator('option[value="gpu"]').waitFor({state: 'attached'});
+  await device.selectOption('gpu');
+  const backend = settings.getByRole('combobox', {name: '推理后端'});
+  assert.equal(await backend.inputValue(), 'webgpu');
   assert.equal(JSON.parse(await readFile(project.settings, 'utf8')).inference.provider, 'auto');
   await channel(settings, '应用').click();
   await settings.getByText('设置已应用。').waitFor();
@@ -251,8 +253,9 @@ test('无模型时可应用偏好，重启可读，更新提醒可打开更新�
   const resumed = await open(t, {profile: project.directory, model: false});
   const updated = await settingsWindow(resumed, 'inference');
   const restored = updated.getByRole('combobox', {name: '推理设备'});
-  await restored.locator('option[value="webgpu"]').waitFor({state: 'attached'});
-  assert.equal(await restored.inputValue(), 'webgpu');
+  await restored.locator('option[value="gpu"]').waitFor({state: 'attached'});
+  assert.equal(await restored.inputValue(), 'gpu');
+  assert.equal(await updated.getByRole('combobox', {name: '推理后端'}).inputValue(), 'webgpu');
   await channel(updated, '软件更新').click();
   await channel(updated, '立即检查').click();
   await updated.getByText('发现新版 99.0.0 · 420 MB').waitFor();
@@ -262,6 +265,36 @@ test('无模型时可应用偏好，重启可读，更新提醒可打开更新�
   await badge.click();
   await updated.getByRole('heading', {name: '软件更新'}).waitFor();
   await channel(updated, '下载').waitFor();
+});
+
+test('手动选择 CPU 时可加减与输入线程数，重启保留且应用后重启推理进程', async t => {
+  const project = await open(t);
+  const settings = await settingsWindow(project, 'inference');
+  assert.equal(await settings.getByRole('textbox', {name: '线程数'}).count(), 0);
+  await settings.getByRole('combobox', {name: '推理设备'}).selectOption('cpu');
+  const threads = settings.getByRole('textbox', {name: '线程数'});
+  await threads.waitFor();
+  await threads.fill('2');
+  await settings.getByRole('button', {name: '增加线程数'}).click();
+  assert.equal(await threads.inputValue(), '3');
+  await channel(settings, '应用').click();
+  await settings.getByText('设置已应用。').waitFor();
+  assert.equal(JSON.parse(await readFile(project.settings, 'utf8')).inference.cpuThreads, 3);
+  await add(project.page, '三线程材料');
+  await waitForOp(project, 'prepare:cpu:3');
+  await waitForOp(project, 'complete:cpu');
+  await settings.getByRole('button', {name: '减少线程数'}).click();
+  assert.equal(await threads.inputValue(), '2');
+  await channel(settings, '应用').click();
+  await settings.getByText('设置已应用。').waitFor();
+  await add(project.page, '两线程材料');
+  await waitForOp(project, 'prepare:cpu:2');
+  await project.close();
+
+  const resumed = await open(t, {profile: project.directory});
+  const reopened = await settingsWindow(resumed, 'inference');
+  assert.equal(await reopened.getByRole('combobox', {name: '推理设备'}).inputValue(), 'cpu');
+  assert.equal(await reopened.getByRole('textbox', {name: '线程数'}).inputValue(), '2');
 });
 
 async function renameMapping(page, previous, next) {

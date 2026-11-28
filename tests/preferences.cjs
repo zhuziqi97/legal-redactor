@@ -6,7 +6,7 @@ const test = require('node:test');
 const { createPreferences } = require('../build/preferences.cjs');
 const { createUpdates, describeRelease } = require('../build/updates.cjs');
 const { defaultPreferences, inferenceBackends } = require('../build/engine/preferences.js');
-const { selectDevice, deviceOption } = require('../build/engine/inference-devices.js');
+const { selectDevice, deviceOption, gpuBackendOptions, resolveCpuThreads } = require('../build/engine/inference-devices.js');
 const { windowsDevices } = require('../build/inference-environment.cjs');
 const { cpuThreadCount, batchShape } = require('../build/otter.cjs');
 
@@ -18,6 +18,10 @@ async function profile(t) {
 
 test('CPU 线程数按核心数自适应且不低于 4 核基线，DirectML 分桶仅对 6 GiB+ 独显启用', () => {
   assert.deepEqual([2, 4, 6, 8, 12, 16, 24, 32].map(cpuThreadCount), [2, 4, 4, 4, 6, 8, 8, 8]);
+  assert.equal(resolveCpuThreads(0, 24), 8);
+  assert.equal(resolveCpuThreads(12, 24), 12);
+  assert.equal(resolveCpuThreads(16, 8), 8);
+  assert.equal(resolveCpuThreads(-2, 12), 6);
   const rtx4070 = { backend: 'dml', memoryMiB: 11997 };
   const rtx2060 = { backend: 'dml', memoryMiB: 5980 };
   const gtx1650 = { backend: 'dml', memoryMiB: 3962 };
@@ -67,12 +71,18 @@ test('自动优先使用探测到的 GPU，手动选择保持设备和后端', a
   assert.equal(dualGpu[0].memoryMiB, 12012);
   assert.equal(selectDevice(dualGpu, dualGpu[1].id).name, 'Intel(R) UHD Graphics 770');
   assert.equal(dualGpu.find(device => device.id === 'webgpu').automatic, undefined);
+  const backends = gpuBackendOptions(dualGpu);
+  assert.deepEqual(backends.map(b => b.id), ['dml', 'webgpu']);
+  assert.deepEqual(backends[0].cards.map(c => c.label), [
+    'NVIDIA GeForce RTX 4070 SUPER', 'Intel(R) UHD Graphics 770', '自动选择',
+  ]);
+  assert.deepEqual(backends[1].cards, []);
   const store = createPreferences(directory);
   await store.load();
-  await store.update(next => { next.inference = { provider: trt.id, label: deviceOption(trt).label }; });
+  await store.update(next => { next.inference = { provider: trt.id, label: deviceOption(trt).label, cpuThreads: 12 }; });
   const reopened = createPreferences(directory);
   await reopened.load();
-  assert.deepEqual(reopened.value.inference, { provider: trt.id, label: 'NVIDIA GPU · TensorRT' });
+  assert.deepEqual(reopened.value.inference, { provider: trt.id, label: 'NVIDIA GPU · TensorRT', cpuThreads: 12 });
 });
 
 test('迁移旧配置并保存不同窗口的改动，恢复默认后重启不再读取旧值', async t => {

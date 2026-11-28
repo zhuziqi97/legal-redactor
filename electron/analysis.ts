@@ -6,9 +6,11 @@ import type { Request } from '../engine/workspace-types.js';
 import type { Prediction } from '../engine/model.js';
 const { dialog, utilityProcess } = require('electron') as typeof import('electron');
 const { existsSync } = require('node:fs') as typeof import('node:fs');
+const { availableParallelism } = require('node:os') as typeof import('node:os');
 const { join } = require('node:path') as typeof import('node:path');
 const { inferenceBackends } = require('./engine/preferences.js') as typeof import('../engine/preferences.js');
-const { cpuDevice, deviceOption, previousDeviceLabel, selectDevice } =
+const { backendLabels, cpuDevice, cpuThreadCount, deviceOption, gpuBackendOptions, previousDeviceLabel,
+  resolveCpuThreads, selectDevice } =
   require('./engine/inference-devices.js') as typeof import('../engine/inference-devices.js');
 const { projectChanged, serialize } = require('./workspace-session.cjs') as typeof import('./workspace-session.js');
 
@@ -53,10 +55,34 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
 
   function inferenceStatus(): InferenceStatus {
     const options = [{id: 'auto', label: '自动'}, deviceOption(cpuDevice), ...detectedDevices.map(deviceOption)];
+    const gpuBackends = gpuBackendOptions(detectedDevices);
+    const maxThreads = Math.max(1, availableParallelism());
+    const cpuThreads = { default: cpuThreadCount(maxThreads), max: maxThreads };
     const {provider, label} = preference();
     const selected = selectedDevice();
-    if (!selected) options.push({id: provider, label: previousDeviceLabel(provider, label) + (environmentDetected ? '（不可用）' : '')});
-    return {options, selected: environmentDetected ? selected?.name ?? '' : '', active: activeDevice};
+    if (!selected) {
+      const suffix = environmentDetected ? '（不可用）' : '';
+      options.push({id: provider, label: previousDeviceLabel(provider, label) + suffix});
+      if (provider !== 'auto' && provider !== 'cpu') {
+        const backend = provider.split(':', 1)[0];
+        const backendName = Object.hasOwn(backendLabels, backend)
+          ? backendLabels[backend as keyof typeof backendLabels] : backend;
+        const cardName = label ? label.replace(/\s*·\s*[^·]+$/u, '') : '上次选择的显卡';
+        const existing = gpuBackends.find(entry => entry.id === backend);
+        if (existing) {
+          if (provider !== backend && !existing.cards.some(card => card.id === provider)) {
+            existing.cards.push({ id: provider, label: cardName + suffix });
+          }
+        } else {
+          gpuBackends.push({
+            id: backend,
+            label: backendName + suffix,
+            cards: provider !== backend ? [{ id: provider, label: cardName + suffix }] : [],
+          });
+        }
+      }
+    }
+    return {options, gpuBackends, cpuThreads, selected: environmentDetected ? selected?.name ?? '' : '', active: activeDevice};
   }
 
   function publishInferenceStatus() {
@@ -153,10 +179,10 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
   }
 
   function infer(op: 'discover' | 'prepare' | 'predict', device?: InferenceDevice, input?: { texts: string[]; labels: string[] },
-    progress?: (phase: string) => void, owner?: Session, timeoutMs?: number) {
+    progress?: (phase: string) => void, owner?: Session, timeoutMs?: number, cpuThreads = 0) {
     clearTimeout(idleTimer);
     const id = ++inferenceId;
-    const message = op === 'discover' ? { id, op } : { id, op, directory: nativeModel, device, ...input };
+    const message = op === 'discover' ? { id, op } : { id, op, directory: nativeModel, device, cpuThreads, ...input };
     return new Promise((resolve, reject) => {
       inferencePending.set(id, { resolve, reject, progress, owner, message, op, device, timeoutMs });
       inferenceWorker().postMessage(message);
@@ -216,7 +242,7 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
         };
         const timeoutMs = pending.watchdog
           ? (pending.watchdog.cold ? pending.watchdog.coldMs : pending.watchdog.warmMs) : undefined;
-        infer('predict', pending.device, message.inference, pending.progress, session, timeoutMs).then(result => {
+        infer('predict', pending.device, message.inference, pending.progress, session, timeoutMs, pending.cpuThreads ?? 0).then(result => {
           if (pending.watchdog) pending.watchdog.cold = false;
           if (session.worker === child && session.pending === pending &&
               selectedDevice()?.id === pending.device.id && activeDevice !== pending.device.name) {
@@ -248,12 +274,12 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
   }
 
   function requestWorkspace(session: Session, job: WorkspaceJob, progress: (phase: string) => void, device = cpuDevice,
-    watchdog?: { coldMs: number; warmMs: number; cold: boolean }) {
+    watchdog?: { coldMs: number; warmMs: number; cold: boolean }, cpuThreads = 0) {
     if (session.pending) throw new Error('请等待当前操作完成。');
     const id = ++session.nextId;
     const child = session.worker ?? startWorker(session);
     return new Promise<WorkspaceResult>((resolve, reject) => {
-      session.pending = {id, resolve, reject, progress, device, watchdog, started: performance.now()};
+      session.pending = {id, resolve, reject, progress, device, cpuThreads, watchdog, started: performance.now()};
       child.postMessage({id, ...job});
     });
   }
@@ -315,8 +341,9 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
     };
     async function recognize(device: InferenceDevice, usedFallback: boolean) {
       const autoGpu = preferredEP === 'auto' && device.backend !== 'cpu';
+      const requestedThreads = preferredEP === 'cpu' && device.backend === 'cpu' ? preference().cpuThreads : 0;
       const route = rulesOnly ? undefined : await infer('prepare', device, undefined, phase, analysis,
-        autoGpu ? inferenceTimeouts.prepareMs : undefined) as InferenceRoute;
+        autoGpu ? inferenceTimeouts.prepareMs : undefined, requestedThreads) as InferenceRoute;
       assertCurrent();
       const watchdog = autoGpu
         ? { coldMs: inferenceTimeouts.firstPredictMs, warmMs: inferenceTimeouts.predictMs, cold: !route?.reusedSession }
@@ -327,7 +354,7 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
           return {base: session.state, analysisRevision: session.analysisRevision};
         });
         const prepared = await requestWorkspace(analysis, {state: base, request: input, provider: device.id, rulesOnly},
-          phase, device, watchdog);
+          phase, device, watchdog, requestedThreads);
         if (typeof prepared !== 'object' || !('state' in prepared) || !prepared.state) throw new Error('未收到材料识别结果。');
         const next = prepared.state;
         const changed = next.revision !== base.revision;
@@ -353,9 +380,10 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
             projectChanged(session);
           }
           diagnose({stage: 'analysis-view', preferredEP, provider: route && device.backend,
-            device: route && device.name, deviceIndex: route && device.index, usedFallback,
-            reusedSession: route?.reusedSession, modelLoadMs: route?.loadMs, queueMs: input.queueMs ?? 0, firstFeedbackMs,
-            previewMs: performance.now() - previewStart, elapsedMs: performance.now() - started});
+            device: route && device.name, deviceIndex: route && device.index,
+            cpuThreads: route && device.backend === 'cpu' ? resolveCpuThreads(requestedThreads, availableParallelism()) : undefined,
+            usedFallback, reusedSession: route?.reusedSession, modelLoadMs: route?.loadMs, queueMs: input.queueMs ?? 0,
+            firstFeedbackMs, previewMs: performance.now() - previewStart, elapsedMs: performance.now() - started});
           return view;
         });
         if (result) return result;

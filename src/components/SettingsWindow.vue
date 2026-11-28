@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { defaultPreferences, editableSettings, fontLabels, fontSizes, isSettingsSection, sections,
   viewKeys, viewLabels, type PreferenceSnapshot, type SettingsChanges, type SettingsSection,
   type UpdateStatus } from '../../engine/preferences';
@@ -23,7 +23,24 @@ const saving = ref(false);
 const error = ref('');
 const message = ref('');
 const inference = shallowRef<InferenceStatus>();
-const inferenceLabel = computed(() => inference.value?.options.find(option => option.id === draft.value.provider)?.label);
+const gpuBackends = computed(() => inference.value?.gpuBackends ?? []);
+const gpuModeAvailable = computed(() => gpuBackends.value.some(backend => !backend.label.endsWith('（不可用）')));
+const inferenceMode = computed<'auto' | 'cpu' | 'gpu'>(() =>
+  draft.value.provider === 'auto' ? 'auto' : draft.value.provider === 'cpu' ? 'cpu' : 'gpu');
+const showGpuMode = computed(() => gpuModeAvailable.value || inferenceMode.value === 'gpu');
+const selectedBackendId = computed(() => inferenceMode.value === 'gpu' ? draft.value.provider.split(':', 1)[0] : '');
+const selectedBackend = computed(() => gpuBackends.value.find(item => item.id === selectedBackendId.value));
+const selectedCardLabel = computed(() => selectedBackend.value?.cards.find(card => card.id === draft.value.provider)?.label);
+const lastGpuProvider = ref('');
+watch(() => draft.value.provider, value => {
+  if (value && value !== 'auto' && value !== 'cpu') lastGpuProvider.value = value;
+}, { immediate: true });
+const defaultCpuThreads = computed(() => inference.value?.cpuThreads.default ?? 4);
+const maxCpuThreads = computed(() => inference.value?.cpuThreads.max ?? 4);
+const displayCpuThreads = computed(() =>
+  draft.value.cpuThreads > 0 ? Math.min(draft.value.cpuThreads, maxCpuThreads.value) : defaultCpuThreads.value);
+const cpuThreadInput = ref<string | null>(null);
+const cpuThreadText = computed(() => cpuThreadInput.value ?? String(displayCpuThreads.value));
 const inferenceDeviceStatus = computed(() => {
   const { active, selected } = inference.value ?? {};
   if (active) return '当前使用 ' + active;
@@ -78,6 +95,7 @@ const updateText = computed(() => {
 function apply(snapshot: PreferenceSnapshot) {
   saved.value = editableSettings(snapshot.settings);
   warning.value = snapshot.warning;
+  cpuThreadInput.value = null;
 }
 
 api.onPreferencesChanged(apply);
@@ -110,6 +128,7 @@ function confirmClose(event: BeforeUnloadEvent) {
 }
 
 async function saveSettings() {
+  commitCpuThreadInput();
   if (saving.value || !dirty.value) return;
   saving.value = true;
   error.value = '';
@@ -129,19 +148,83 @@ function openSection(page: SettingsSection) {
   void api.changePreferences({ section: page }).catch(failure => { error.value = prettyError(failure); });
 }
 
-function edit(key: keyof SettingsChanges, event: Event) {
-  const control = event.currentTarget as HTMLInputElement | HTMLSelectElement;
-  const value = control instanceof HTMLInputElement ? control.checked
-    : key === 'fontSize' ? Number(control.value) : control.value;
+function setChange<K extends keyof SettingsChanges>(key: K, value: SettingsChanges[K]) {
   const next = { ...changes.value, [key]: value };
   if (value === baseline.value[key]) delete next[key];
   changes.value = next;
   message.value = '';
 }
 
+function edit(key: keyof SettingsChanges, event: Event) {
+  const control = event.currentTarget as HTMLInputElement | HTMLSelectElement;
+  const value = control instanceof HTMLInputElement ? control.checked
+    : key === 'fontSize' ? Number(control.value) : control.value;
+  setChange(key, value as SettingsChanges[typeof key]);
+}
+
+function defaultProviderForBackend(backendId: string) {
+  const backend = gpuBackends.value.find(item => item.id === backendId);
+  return backend?.cards[0]?.id ?? backendId;
+}
+
+function hasGpuProvider(provider: string) {
+  return gpuBackends.value.some(backend =>
+    backend.cards.length ? backend.cards.some(card => card.id === provider) : backend.id === provider);
+}
+
+function onInferenceModeChange(event: Event) {
+  const mode = (event.currentTarget as HTMLSelectElement).value;
+  if (mode === 'auto' || mode === 'cpu') {
+    setChange('provider', mode);
+    return;
+  }
+  const preferred = lastGpuProvider.value && hasGpuProvider(lastGpuProvider.value)
+    ? lastGpuProvider.value : defaultProviderForBackend(gpuBackends.value[0]?.id ?? '');
+  if (preferred) setChange('provider', preferred);
+}
+
+function onGpuBackendChange(event: Event) {
+  const backendId = (event.currentTarget as HTMLSelectElement).value;
+  setChange('provider', defaultProviderForBackend(backendId));
+}
+
+function onGpuCardChange(event: Event) {
+  setChange('provider', (event.currentTarget as HTMLSelectElement).value);
+}
+
+function setCpuThreads(value: number) {
+  const clamped = Math.max(1, Math.min(maxCpuThreads.value, Math.trunc(value)));
+  const stored = baseline.value.cpuThreads === 0 && clamped === defaultCpuThreads.value ? 0 : clamped;
+  setChange('cpuThreads', stored);
+}
+
+function stepCpuThreads(delta: number) {
+  cpuThreadInput.value = null;
+  setCpuThreads(displayCpuThreads.value + delta);
+}
+
+function onCpuThreadInput(event: Event) {
+  const input = event.currentTarget as HTMLInputElement;
+  const raw = input.value.replace(/[^\d]/gu, '');
+  if (input.value !== raw) input.value = raw;
+  cpuThreadInput.value = raw;
+  if (!raw) return;
+  const parsed = Number(raw);
+  if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= maxCpuThreads.value) setCpuThreads(parsed);
+}
+
+function commitCpuThreadInput() {
+  const raw = cpuThreadInput.value;
+  cpuThreadInput.value = null;
+  if (raw === null || raw === '') return;
+  const parsed = Number(raw);
+  if (Number.isSafeInteger(parsed)) setCpuThreads(parsed);
+}
+
 function reset() {
   changes.value = {};
   resetting.value = true;
+  cpuThreadInput.value = null;
   message.value = '';
   error.value = '';
 }
@@ -208,16 +291,43 @@ function showLicense() {
         </fieldset>
         <fieldset v-else-if="section === 'inference'" :disabled="!ready || saving">
           <label class="settings-select-row"><span>推理设备</span>
-            <select class="inference-select" :value="draft.provider" @change="edit('provider', $event)"
-              @pointerenter="showDeviceTooltip($event, inferenceLabel)" @pointerleave="hideDeviceTooltip"
-              @pointerdown="hideDeviceTooltip" @keydown="hideDeviceTooltip" @wheel.passive="hideDeviceTooltip">
-              <button type="button"><span class="device-name">{{ inferenceLabel }}</span></button>
-              <option v-for="option in inference?.options" :key="option.id" :value="option.id"
-                @pointerenter="showDeviceTooltip($event, option.label)" @pointerleave="hideDeviceTooltip">
-                <span class="device-name">{{ option.label }}</span>
-              </option>
+            <select :value="inferenceMode" @change="onInferenceModeChange">
+              <option value="auto">自动</option>
+              <option value="cpu">CPU</option>
+              <option v-if="showGpuMode" value="gpu">{{ gpuModeAvailable ? 'GPU' : 'GPU（不可用）' }}</option>
             </select>
           </label>
+          <div v-if="inferenceMode === 'cpu'" class="settings-select-row">
+            <span>线程数</span>
+            <div class="stepper">
+              <button type="button" class="stepper-button" aria-label="减少线程数"
+                :disabled="displayCpuThreads <= 1" @click="stepCpuThreads(-1)">−</button>
+              <input class="stepper-input" type="text" inputmode="numeric" aria-label="线程数"
+                :value="cpuThreadText" @input="onCpuThreadInput" @blur="commitCpuThreadInput"
+                @keydown.enter.prevent="commitCpuThreadInput"
+                @keydown.up.prevent="stepCpuThreads(1)" @keydown.down.prevent="stepCpuThreads(-1)">
+              <button type="button" class="stepper-button" aria-label="增加线程数"
+                :disabled="displayCpuThreads >= maxCpuThreads" @click="stepCpuThreads(1)">+</button>
+            </div>
+          </div>
+          <template v-else-if="inferenceMode === 'gpu' && gpuBackends.length">
+            <label class="settings-select-row"><span>推理后端</span>
+              <select :value="selectedBackendId" @change="onGpuBackendChange">
+                <option v-for="backend in gpuBackends" :key="backend.id" :value="backend.id">{{ backend.label }}</option>
+              </select>
+            </label>
+            <label v-if="selectedBackend?.cards.length" class="settings-select-row"><span>显卡</span>
+              <select class="inference-select" :value="draft.provider" @change="onGpuCardChange"
+                @pointerenter="showDeviceTooltip($event, selectedCardLabel)" @pointerleave="hideDeviceTooltip"
+                @pointerdown="hideDeviceTooltip" @keydown="hideDeviceTooltip" @wheel.passive="hideDeviceTooltip">
+                <button type="button"><span class="device-name">{{ selectedCardLabel }}</span></button>
+                <option v-for="card in selectedBackend.cards" :key="card.id" :value="card.id"
+                  @pointerenter="showDeviceTooltip($event, card.label)" @pointerleave="hideDeviceTooltip">
+                  <span class="device-name">{{ card.label }}</span>
+                </option>
+              </select>
+            </label>
+          </template>
           <p v-if="inferenceDeviceStatus" class="settings-hint device-name" @pointerenter="showDeviceTooltip($event, inferenceDeviceStatus)"
             @pointerleave="hideDeviceTooltip">{{ inferenceDeviceStatus }}</p>
           <div ref="deviceTooltip" class="device-tooltip" popover="manual" aria-hidden="true"></div>

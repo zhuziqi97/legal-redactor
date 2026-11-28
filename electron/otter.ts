@@ -3,6 +3,8 @@ const { Tokenizer } = require('tokenizers') as typeof import('tokenizers');
 const { readFileSync } = require('node:fs') as typeof import('node:fs');
 const { availableParallelism } = require('node:os') as typeof import('node:os');
 const { join } = require('node:path') as typeof import('node:path');
+const { cpuThreadCount, resolveCpuThreads } =
+  require('./engine/inference-devices.js') as typeof import('../engine/inference-devices.js');
 
 type InferenceDevice = import('../engine/inference-devices.js').InferenceDevice;
 type TokenSpan = [start: number, end: number];
@@ -11,12 +13,6 @@ type Prediction = { start: number; end: number; label: string; score: number };
 // 6 GiB discrete cards report ~5.8 GiB in DXGI DedicatedVideoMemory after driver reservation.
 const MIN_DML_BUCKET_VRAM_MIB = 5632;
 const DML_TOKEN_BUCKETS = [128, 192, 256] as const;
-
-// Cap at 8 threads to fit within P-cores / one CCD and avoid E-core barrier stalls on hybrid CPUs.
-function cpuThreadCount(parallelism = availableParallelism()) {
-  const cores = Math.max(1, Math.floor(parallelism));
-  return Math.min(cores, Math.max(4, Math.min(8, Math.floor(cores / 2))));
-}
 
 // Keep DirectML locked to a few compiled shapes on 6 GiB+ discrete GPUs without hurting weak GPUs, CPU, or WebGPU.
 function batchShape(device: Pick<InferenceDevice, 'backend' | 'memoryMiB'>, rawTokens: number, rawBatch: number) {
@@ -43,9 +39,9 @@ class NativeOtter {
     this.padding = this.tokenizer.tokenToId('<pad>') ?? 0;
   }
 
-  static async load(directory: string, device: InferenceDevice) {
+  static async load(directory: string, device: InferenceDevice, cpuThreads = 0) {
     const options: import('onnxruntime-node').InferenceSession.SessionOptions = {
-      intraOpNumThreads: device.backend === 'cpu' ? cpuThreadCount() : 4,
+      intraOpNumThreads: device.backend === 'cpu' ? resolveCpuThreads(cpuThreads, availableParallelism()) : 4,
       interOpNumThreads: 1,
     };
     options.executionProviders = [device.index === undefined ? device.backend : { name: device.backend, deviceId: device.index }];
@@ -129,4 +125,4 @@ class NativeOtter {
   }
 }
 
-export = { NativeOtter, cpuThreadCount, batchShape };
+export = { NativeOtter, cpuThreadCount, resolveCpuThreads, batchShape };

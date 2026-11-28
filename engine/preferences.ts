@@ -37,7 +37,7 @@ export function inferenceBackends(platform: string, arch: string): (Backend | 'a
 export function defaultPreferences() {
   return {
     view: { sync: true, newlines: true, lineNumbers: false, wrap: true, font: 'default', fontSize: 15 } as ViewOptions,
-    inference: { provider: 'auto', label: '' },
+    inference: { provider: 'auto', label: '', cpuThreads: 0 },
     updates: { automatic: true, lastAttempt: 0 },
     usage: {
       sidebarCollapsed: false, mappingScope: 'all' as MappingScope, section: 'habits' as SettingsSection,
@@ -50,7 +50,8 @@ export function defaultPreferences() {
 
 export function editableSettings(settings: Preferences) {
   return {
-    ...settings.view, provider: settings.inference.provider, automaticUpdates: settings.updates.automatic,
+    ...settings.view, provider: settings.inference.provider, cpuThreads: settings.inference.cpuThreads,
+    automaticUpdates: settings.updates.automatic,
     rememberFolders: settings.usage.rememberFolders, rememberWindowPosition: settings.usage.rememberWindowPosition,
     startupProject: settings.usage.startupProject,
   };
@@ -78,6 +79,10 @@ export function normalizePreferences(value: Record<string, unknown>) {
   if (typeof inference?.provider === 'string' && /^[a-z][a-z0-9_-]*(?::[a-z0-9_-]+)?$/iu.test(inference.provider)) {
     result.inference.provider = inference.provider;
     if (typeof inference.label === 'string') result.inference.label = inference.label;
+  }
+  if (typeof inference?.cpuThreads === 'number' && Number.isSafeInteger(inference.cpuThreads)
+    && inference.cpuThreads >= 0 && inference.cpuThreads <= 128) {
+    result.inference.cpuThreads = inference.cpuThreads;
   }
   if (typeof updates?.automatic === 'boolean') result.updates.automatic = updates.automatic;
   if (typeof updates?.lastAttempt === 'number' && Number.isSafeInteger(updates.lastAttempt) && updates.lastAttempt >= 0) {

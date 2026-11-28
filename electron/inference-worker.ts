@@ -2,12 +2,13 @@ type InferenceDevice = import('../engine/inference-devices.js').InferenceDevice;
 
 type InferenceRequest = { id: number; op: 'discover' } | {
   id: number; op: 'prepare' | 'predict'; directory: string; device: InferenceDevice;
-  texts?: string[]; labels?: string[];
+  cpuThreads?: number; texts?: string[]; labels?: string[];
 };
 
 type Session = {
   directory: string;
   device: string;
+  cpuThreads: number;
   model: { release(): Promise<void>; predict(texts: string[], labels: string[]): Promise<unknown> };
 };
 let loaded: Session | undefined;
@@ -18,14 +19,17 @@ function explain(error: unknown) {
 
 async function ensureSession(request: Exclude<InferenceRequest, {op: 'discover'}>, send: (message: object) => void) {
   const {directory, device} = request;
+  const cpuThreads = device.backend === 'cpu' ? (request.cpuThreads ?? 0) : 0;
   const existing = loaded;
-  if (existing?.directory === directory && existing.device === device.id) return {reusedSession: true, loadMs: 0};
+  if (existing?.directory === directory && existing.device === device.id && existing.cpuThreads === cpuThreads) {
+    return {reusedSession: true, loadMs: 0};
+  }
   send({phase: '正在加载模型'});
   const start = performance.now();
   loaded = undefined;
   await existing?.model.release();
   const { NativeOtter } = require('./otter.cjs') as typeof import('./otter.js');
-  loaded = {directory, device: device.id, model: await NativeOtter.load(directory, device)};
+  loaded = {directory, device: device.id, cpuThreads, model: await NativeOtter.load(directory, device, cpuThreads)};
   return {reusedSession: false, loadMs: performance.now() - start};
 }
 

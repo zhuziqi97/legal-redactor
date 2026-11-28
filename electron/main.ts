@@ -64,6 +64,7 @@ function syncViewMenu() {
 async function changePreferences(change: (next: Preferences) => Preferences | void, reset = false) {
   const before = preferences.value.updates.automatic;
   const previousChoice = preferences.value.inference.provider;
+  const previousThreads = preferences.value.inference.cpuThreads;
   let saved: boolean;
   try { saved = await preferences.update(change, reset); }
   catch (error) {
@@ -74,7 +75,8 @@ async function changePreferences(change: (next: Preferences) => Preferences | vo
   if (saved) {
     syncViewMenu();
     broadcast('redaction:preferences-changed', preferences.snapshot(), reset);
-    if (reset || previousChoice !== preferences.value.inference.provider) {
+    if (reset || previousChoice !== preferences.value.inference.provider
+      || previousThreads !== preferences.value.inference.cpuThreads) {
       deviceChanged();
     }
     if (!preferences.value.updates.automatic) updates.stopAutomatic();
@@ -252,7 +254,7 @@ ipcMain.handle('redaction:change-preferences', (_event, patch: PreferencePatch) 
   if (isSettingsSection(patch.section)) next.usage.section = patch.section;
 }));
 ipcMain.handle('redaction:apply-settings', async (_event, changes: SettingsChanges, reset = false) => {
-  const { provider, automaticUpdates, rememberFolders, rememberWindowPosition, startupProject, ...view } = changes;
+  const { provider, cpuThreads, automaticUpdates, rememberFolders, rememberWindowPosition, startupProject, ...view } = changes;
   if (reset) for (const session of sessions.values()) cancelLayoutSave(session);
   return changePreferences(current => {
     const next = reset ? defaultPreferences() : current;
@@ -260,8 +262,9 @@ ipcMain.handle('redaction:apply-settings', async (_event, changes: SettingsChang
     if (provider && provider !== next.inference.provider) {
       const device = selectedDevice(provider);
       if (!device) throw new Error('所选推理设备不可用。请重新选择。');
-      next.inference = {provider, label: provider === 'auto' ? '' : deviceOption(device).label};
+      next.inference = { ...next.inference, provider, label: provider === 'auto' ? '' : deviceOption(device).label };
     }
+    if (cpuThreads !== undefined) next.inference.cpuThreads = cpuThreads;
     if (automaticUpdates !== undefined && automaticUpdates !== next.updates.automatic) {
       next.updates = { automatic: automaticUpdates, lastAttempt: 0 };
     }
