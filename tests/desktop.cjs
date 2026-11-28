@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, appendFile} = require('node:fs/promises');
+const {cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile, appendFile} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const {join, resolve} = require('node:path');
 const {before, after, test} = require('node:test');
@@ -263,6 +263,7 @@ test('项目覆盖确认取消后保留原文件和保存表单，确认后才�
   const path = join(directory, '已有项目.lrproj');
   const previous = Buffer.from('已有文件的内容');
   await writeFile(path, previous);
+  const displayedPath = await realpath(path);
   await add(page, '准备保存的材料');
   await output(page).getByText(/【电话/u).first().waitFor();
   await viaMenu(app, '保存项目');
@@ -273,7 +274,7 @@ test('项目覆盖确认取消后保留原文件和保存表单，确认后才�
   const button = channel(save, '保存');
   const confirmation = role(page, '要替换已有的项目文件吗？');
   await button.click();
-  await confirmation.getByText(path, {exact: true}).waitFor();
+  await confirmation.getByText(displayedPath, {exact: true}).waitFor();
   await page.keyboard.press('Enter');
   await confirmation.waitFor({state: 'hidden'});
   assert.equal(await save.getByLabel('文件名').inputValue(), '已有项目');
