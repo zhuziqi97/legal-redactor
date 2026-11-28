@@ -42,6 +42,7 @@ const displayCpuThreads = computed(() =>
 const cpuThreadInput = ref<string | null>(null);
 const cpuThreadText = computed(() => cpuThreadInput.value ?? String(displayCpuThreads.value));
 const inferenceDeviceStatus = computed(() => {
+  if (draft.value.provider !== 'auto' || saved.value.provider !== 'auto') return '';
   const { active, selected } = inference.value ?? {};
   if (active) return '当前使用 ' + active;
   return selected ? '已选设备 ' + selected : '';

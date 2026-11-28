@@ -270,8 +270,10 @@ test('无模型时可应用偏好，重启可读，更新提醒可打开更新�
 test('手动选择 CPU 时可加减与输入线程数，重启保留且应用后重启推理进程', async t => {
   const project = await open(t);
   const settings = await settingsWindow(project, 'inference');
+  await settings.getByText('已选设备 Fixture GPU').waitFor();
   assert.equal(await settings.getByRole('textbox', {name: '线程数'}).count(), 0);
   await settings.getByRole('combobox', {name: '推理设备'}).selectOption('cpu');
+  assert.equal(await settings.getByText(/已选设备|当前使用/u).count(), 0);
   const threads = settings.getByRole('textbox', {name: '线程数'});
   await threads.waitFor();
   await threads.fill('2');
@@ -279,6 +281,7 @@ test('手动选择 CPU 时可加减与输入线程数，重启保留且应用后
   assert.equal(await threads.inputValue(), '3');
   await channel(settings, '应用').click();
   await settings.getByText('设置已应用。').waitFor();
+  assert.equal(await settings.getByText(/已选设备|当前使用/u).count(), 0);
   assert.equal(JSON.parse(await readFile(project.settings, 'utf8')).inference.cpuThreads, 3);
   await add(project.page, '三线程材料');
   await waitForOp(project, 'prepare:cpu:3');
