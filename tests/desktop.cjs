@@ -332,7 +332,13 @@ test('关闭设置时可在应用内继续编辑或放弃修改', async t => {
   assert.equal(await remember.isChecked(), true);
 
   await requestClose();
-  await Promise.all([settings.waitForEvent('close'), channel(confirmation, '放弃修改').click()]);
+  await confirmation.waitFor();
+  const closed = settings.waitForEvent('close');
+  await channel(confirmation, '放弃修改').click().catch(async error => {
+    if (!/closed/i.test(String(error?.message ?? error))) throw error;
+    await closed;
+  });
+  await closed;
   const reopened = await settingsWindow(project, 'habits');
   const reopenedRemember = reopened.getByRole('checkbox', {name: '记忆上次打开的文件夹'});
   await reopenedRemember.waitFor();
