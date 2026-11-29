@@ -100,12 +100,15 @@ function apply(snapshot: PreferenceSnapshot) {
   cpuThreadInput.value = null;
 }
 
+watch(() => dirty.value || cpuThreadInput.value !== null, api.setSettingsDirty, { flush: 'sync' });
 api.onPreferencesChanged(apply);
 api.onSettingsSection(next => { section.value = next; });
 api.onUpdateStatus(status => { update.value = status; });
 api.onInferenceStatus(status => { inference.value = status; });
 api.onConfirmClose(() => {
-  if (!dirty.value || saving.value) return api.confirmSettingsClose();
+  commitCpuThreadInput();
+  if (saving.value) return;
+  if (!dirty.value) return api.confirmSettingsClose();
   if (closeDialog.value?.open) return;
   hideDeviceTooltip();
   closeDialog.value?.showModal();

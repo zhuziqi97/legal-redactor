@@ -4,7 +4,8 @@ if (process.platform === 'linux') process.env.FC_LANG ||= 'zh-cn';
 
 const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net, screen, shell } = require('electron') as typeof import('electron');
 const { existsSync, mkdirSync, statSync } = require('node:fs') as typeof import('node:fs');
-const { appendFile, readFile, writeFile, realpath, mkdtemp, rename, rm } = require('node:fs/promises') as typeof import('node:fs/promises');
+const { readFile, writeFile, realpath, mkdtemp, rm } = require('node:fs/promises') as typeof import('node:fs/promises');
+const { replaceFile } = require('./replace-file.cjs') as typeof import('./replace-file.js');
 const { Worker } = require('node:worker_threads') as typeof import('node:worker_threads');
 const { decodeInput } = require('./text-input.cjs') as typeof import('./text-input.js');
 const { findOriginal } = require('./text-engine.cjs') as typeof import('./text-engine.js');
@@ -132,8 +133,10 @@ const sessions = new Map<number, WindowSession>();
 const { openProject, saveProject, projectSaveDefaults, projectOperation } = createProjectActions({
   sessions, lastProject: () => preferences.value.usage.lastProject, preferredDirectory, rememberProject, openWindow,
 });
+const diagnostics = (require('./diagnostics.cjs') as typeof import('./diagnostics.js')).createDiagnostics(app.getPath('userData'));
+const diagnose = diagnostics.record;
 const timeoutOverride = !app.isPackaged ? Number(process.env.REDACTOR_INFERENCE_TIMEOUT_MS) : 0;
-const { analyze, cancelAnalysis, runEngine, stopWorker, inferenceStatus, selectedDevice, deviceChanged, detectEnvironment } =
+const { analyze, cancelAnalysis, runEngine, stopWorker, inferenceStatus, selectedDevice, deviceChanged, detectEnvironment, releaseInference } =
   createAnalysis({
     nativeModel, rulesOnly, preference: () => preferences.value.inference, diagnose,
     statusChanged: status => broadcast('redaction:inference-status', status),
@@ -146,10 +149,6 @@ function windowSession(sender: { id: number }) {
   const session = sessions.get(sender.id);
   if (!session) throw new Error('此工作区已关闭。');
   return session;
-}
-
-function diagnose(record: Record<string, unknown>) {
-  void appendFile(join(app.getPath('userData'), 'diagnostics.jsonl'), `${JSON.stringify(record)}\n`, 'utf8').catch(() => {});
 }
 
 function decodeImport(session: Session, restoring: boolean, encoding?: 'gb18030'): ImportSelection {
@@ -305,7 +304,9 @@ ipcMain.handle('redaction:engine', (event, request: EngineRequest): Promise<Engi
   if (request.op === 'scan' || request.op === 'reviseMaterial') return analyze(session, request, progress);
   if ((request.op === 'editMaterial' || request.op === 'deleteMaterial') && request.materialId === session.scan?.materialId) cancelAnalysis(session);
   if (request.op === 'findOriginal') return serialize(session, () => findOriginal(session.state.materials, request.text));
+  const generation = session.rendererGeneration;
   return serialize(session, async () => {
+    if (generation !== session.rendererGeneration) throw new Error('窗口已中断。');
     const revision = session.state.revision;
     const exported = request.op === 'markExported' && session.state.materials.find(doc => doc.id === request.materialId)?.exported;
     const payload = await runEngine(session, request, progress);
@@ -317,6 +318,11 @@ ipcMain.handle('redaction:engine', (event, request: EngineRequest): Promise<Engi
 });
 ipcMain.handle('redaction:initial-project', async (event): ReturnType<RedactionAPI['initialProject']> => {
   const session = windowSession(event.sender);
+  if (session.recoverView) {
+    session.recoverView = false;
+    delete session.initialView;
+    return serialize(session, async () => ({ view: (await runEngine(session, { op: 'view' }, () => {})).view }));
+  }
   const view = session.initialView;
   delete session.initialView;
   if (view) return { view };
@@ -375,7 +381,7 @@ ipcMain.handle('redaction:save', async (event, { output, sourcePaths, filename, 
   try {
     const prepared = join(staging, 'output.txt');
     await writeFile(prepared, output, 'utf8');
-    await rename(prepared, path);
+    await replaceFile(prepared, path);
   } finally {
     await rm(staging, { recursive: true, force: true }).catch(() => {});
   }
@@ -414,6 +420,27 @@ function trackLayout(session: WindowSession) {
   window.on('resize', resized).on('move', resized).on('maximize', resized).on('unmaximize', resized);
 }
 
+function protectWindow(window: Electron.BrowserWindow, kind: 'workspace' | 'settings', recover: () => () => void) {
+  const contents = window.webContents;
+  // loadFile and reload are initiated by the main process.
+  contents.on('will-navigate', event => event.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('render-process-gone', (_event, { reason, exitCode }) => {
+    diagnose({ stage: 'renderer-exit', window: kind, reason, exitCode });
+    if (window.isDestroyed()) return;
+    const close = recover();
+    void dialog.showMessageBox(window, {
+      type: 'warning', title: '窗口已中断',
+      message: '窗口已中断，是否重新加载？',
+      buttons: ['重新加载', '关闭窗口'], defaultId: 0, cancelId: 1, noLink: true,
+    }).then(({ response }) => {
+      if (window.isDestroyed()) return;
+      if (response === 0) contents.reload();
+      else close();
+    }).catch(() => { if (!window.isDestroyed()) close(); });
+  });
+}
+
 function openWindow(initial?: ProjectSnapshot, resume = false) {
   const layout = preferences.value.usage.window;
   const position = layout.position;
@@ -439,9 +466,26 @@ function openWindow(initial?: ProjectSnapshot, resume = false) {
   const session: WindowSession = {
     window, state: initial?.state ?? { materials: [], groups: {}, activeId: null, undo: null, revision: 0 },
     file: initial?.file, protection: initial?.protection, initialView: initial?.view, resumeOnStartup: resume,
-    nextId: 0, changeSeq: 0, savedSeq: 0, analysisRevision: 0,
+    nextId: 0, rendererGeneration: 0, changeSeq: 0, savedSeq: 0, analysisRevision: 0,
   };
   sessions.set(id, session);
+  protectWindow(window, 'workspace', () => {
+    session.rendererGeneration++;
+    session.editingDraft = false;
+    session.fileOperation = undefined;
+    session.unlockPath = undefined;
+    session.cancelWordImport?.();
+    session.importInput = session.restoreInput = undefined;
+    cancelAnalysis(session);
+    session.scan = undefined;
+    session.analysis = undefined;
+    stopWorker(session);
+    session.recoverView = true;
+    return () => {
+      session.allowClose = true;
+      window.close();
+    };
+  });
   lastWorkspaceId = id;
   window.on('focus', () => { lastWorkspaceId = id; });
   updateProjectTitle(session);
@@ -494,14 +538,19 @@ function openSettings(section?: SettingsSection) {
   settingsWindow = window;
   window.removeMenu();
   window.on('page-title-updated', event => event.preventDefault());
-  let closeConfirmed = false;
+  let dirty = false;
+  protectWindow(window, 'settings', () => {
+    dirty = false;
+    return () => window.close();
+  });
+  window.webContents.ipc.on('redaction:settings-dirty', (_event, value) => { dirty = value === true; });
   window.on('close', event => {
-    if (closeConfirmed || window.webContents.isLoadingMainFrame() || window.webContents.isCrashed()) return;
+    if (!dirty || window.webContents.isCrashed()) return;
     event.preventDefault();
     window.webContents.send('redaction:confirm-close');
   });
   window.webContents.ipc.on('redaction:confirm-settings-close', () => {
-    closeConfirmed = true;
+    dirty = false;
     window.close();
   });
   window.once('ready-to-show', () => {
@@ -591,6 +640,25 @@ if (app.requestSingleInstanceLock()) {
 } else {
   app.quit();
 }
-app.on('window-all-closed', () => {
-  void preferences.flush().then(() => { if (!BrowserWindow.getAllWindows().length) app.quit(); });
+let quitPrepared = false;
+let preparingQuit = false;
+app.on('before-quit', event => {
+  if (quitPrepared) return;
+  event.preventDefault();
+  if (preparingQuit) return;
+  preparingQuit = true;
+  for (const session of sessions.values()) saveLayout(session);
+  releaseInference();
+  void preferences.flush().then(() => {
+    quitPrepared = true;
+    app.quit();
+    quitPrepared = false;
+    preparingQuit = false;
+  });
 });
+app.on('will-quit', event => {
+  event.preventDefault();
+  releaseInference();
+  void Promise.all([preferences.flush(), diagnostics.flush()]).then(() => app.exit());
+});
+app.on('window-all-closed', () => app.quit());

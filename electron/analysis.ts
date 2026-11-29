@@ -192,9 +192,9 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
   // Ending the process returns the model session, its GPU memory and any loaded runtime to the system.
   function releaseInference() {
     clearTimeout(idleTimer);
-    clearWatchdog();
     const child = nativeWorker;
     if (!child || inferencePending.size) return;
+    clearWatchdog();
     nativeWorker = undefined;
     child.kill();
   }
@@ -412,7 +412,7 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
         }
       }
     } finally {
-      session.scan = undefined;
+      if (session.scan === job) session.scan = undefined;
       analysis.state = session.state;
     }
   }
@@ -428,7 +428,7 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
     releaseInference();
   }
 
-  return { analyze, cancelAnalysis, runEngine, stopWorker, inferenceStatus, selectedDevice, deviceChanged, detectEnvironment };
+  return { analyze, cancelAnalysis, runEngine, stopWorker, inferenceStatus, selectedDevice, deviceChanged, detectEnvironment, releaseInference };
 }
 
 export = { createAnalysis };

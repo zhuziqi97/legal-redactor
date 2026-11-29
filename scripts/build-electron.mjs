@@ -10,7 +10,7 @@ const compilerOptions = {
 };
 
 mkdirSync(new URL('../build/', import.meta.url), { recursive: true });
-for (const name of ['main', 'workspace-session', 'project-actions', 'analysis', 'preload', 'preferences', 'updates', 'project-file', 'text-input', 'word-input', 'word-worker', 'text-engine', 'otter', 'inference-environment', 'inference-worker', 'workspace-worker']) {
+for (const name of ['main', 'replace-file', 'diagnostics', 'workspace-session', 'project-actions', 'analysis', 'preload', 'preferences', 'updates', 'project-file', 'text-input', 'word-input', 'word-worker', 'text-engine', 'otter', 'inference-environment', 'inference-worker', 'workspace-worker']) {
   const source = readFileSync(new URL(`../electron/${name}.ts`, import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, { fileName: `${name}.ts`, compilerOptions });
   writeFileSync(new URL(`../build/${name}.cjs`, import.meta.url), outputText);

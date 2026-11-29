@@ -71,6 +71,7 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
   }
 
   async function openProject(session: WindowSession, password?: string | null, resume = false): Promise<ProjectOpening> {
+    const generation = session.rendererGeneration;
     if (password === null) {
       session.unlockPath = undefined;
       return null;
@@ -90,7 +91,7 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
         path = await realpath(choice.filePaths[0]);
       }
     }
-    if (!path) return null;
+    if (!path || generation !== session.rendererGeneration) return null;
     const existing = findProjectWindow(path);
     if (existing) {
       session.unlockPath = undefined;
@@ -100,6 +101,7 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
     if (isSavingTo(path)) throw new Error('项目正在保存，请稍后再打开。');
     const { mtimeMs, size } = await stat(path);
     const opened = await readProject(path, password);
+    if (generation !== session.rendererGeneration) return null;
     if ('locked' in opened) {
       session.unlockPath = path;
       return { locked: true, title: basename(path, extname(path)) };
@@ -109,6 +111,7 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
     const { view } = await (await (import('./engine/workspace.js' as string) as Promise<typeof import('../engine/workspace.js')>)).runWorkspace(state, { op: 'view' });
     const file = { path, mtimeMs, size };
     return serialize(session, () => {
+      if (generation !== session.rendererGeneration || session.window.isDestroyed()) return null;
       const other = findProjectWindow(path);
       if (other) return focusProject(other);
       if (isSavingTo(path)) throw new Error('项目正在保存，请稍后再打开。');
@@ -135,6 +138,7 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
   }
 
   async function saveProject(session: WindowSession, password?: string | null, destination?: ProjectDestination): Promise<ProjectSaveResult> {
+    const generation = session.rendererGeneration;
     if (session.editingDraft) throw new Error('请先应用或取消原文修改，再保存项目。');
     let path = session.file?.path;
     if (destination) {
@@ -148,8 +152,9 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
       }
     }
     if (!path) throw new Error('请先选择项目的保存位置。');
+    if (generation !== session.rendererGeneration || session.window.isDestroyed()) return null;
     const owner = findProjectWindow(path);
-    if ((owner && owner !== session) || isSavingTo(path)) throw new Error('这个项目已在另一窗口打开，请选择其他位置。');
+    if (session.savingTo || (owner && owner !== session) || isSavingTo(path)) throw new Error('这个项目已在另一窗口打开，请选择其他位置。');
     session.savingTo = comparablePath(path);
     try {
       if (owner === session && session.file) {
@@ -167,6 +172,7 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
         if (!await confirmReplace(session.window.webContents, path)) return null;
       }
       const protection = password === undefined ? session.protection : password === null ? undefined : await projectProtection(password);
+      if (generation !== session.rendererGeneration || session.window.isDestroyed()) return null;
       const stamp = await writeProject(path, state, protection);
       session.file = { path, ...stamp };
       session.protection = protection;
@@ -181,11 +187,11 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
 
   async function projectOperation<T>(session: WindowSession, task: () => Promise<T>) {
     if (session.fileOperation) return null;
-    session.fileOperation = true;
+    const operation = session.fileOperation = Symbol();
     try {
       return await task();
     } finally {
-      session.fileOperation = false;
+      if (session.fileOperation === operation) session.fileOperation = undefined;
     }
   }
 

@@ -1,5 +1,6 @@
 const { createCipheriv, createDecipheriv, randomBytes, scrypt } = require('node:crypto') as typeof import('node:crypto');
-const { mkdtemp, readFile, rename, rm, stat, writeFile } = require('node:fs/promises') as typeof import('node:fs/promises');
+const { mkdtemp, readFile, rm, stat, writeFile } = require('node:fs/promises') as typeof import('node:fs/promises');
+const { replaceFile } = require('./replace-file.cjs') as typeof import('./replace-file.js');
 const { dirname, join } = require('node:path') as typeof import('node:path');
 const { ZipReader, ZipWriter, Uint8ArrayReader, Uint8ArrayWriter, TextReader } = require('@zip.js/zip.js') as typeof import('@zip.js/zip.js');
 
@@ -84,7 +85,7 @@ async function writeProject(path: string, state: Workspace, protection?: Project
     const prepared = join(staging, 'project.lrproj');
     await writeFile(prepared, bytes, { mode: 0o600, flush: true });
     const { mtimeMs, size } = await stat(prepared);
-    await rename(prepared, path);
+    await replaceFile(prepared, path);
     return { mtimeMs, size };
   } finally {
     await rm(staging, { recursive: true, force: true }).catch(() => {});

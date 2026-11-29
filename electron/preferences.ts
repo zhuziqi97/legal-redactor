@@ -1,4 +1,5 @@
-const { mkdir, mkdtemp, readFile, rename, rm, writeFile } = require('node:fs/promises') as typeof import('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises') as typeof import('node:fs/promises');
+const { replaceFile } = require('./replace-file.cjs') as typeof import('./replace-file.js');
 const { join } = require('node:path') as typeof import('node:path');
 const { defaultPreferences, normalizePreferences, objectValue } = require('./engine/preferences.js') as typeof import('../engine/preferences.js');
 
@@ -16,8 +17,8 @@ function createPreferences(profile: string) {
     const staging = await mkdtemp(join(directory, '.settings-'));
     try {
       const next = join(staging, 'settings.json');
-      await writeFile(next, JSON.stringify(settings, null, 2) + '\n', 'utf8');
-      await rename(next, file);
+      await writeFile(next, JSON.stringify(settings, null, 2) + '\n', { encoding: 'utf8', flush: true });
+      await replaceFile(next, file);
     } finally {
       await rm(staging, { recursive: true, force: true }).catch(() => {});
     }

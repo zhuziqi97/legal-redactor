@@ -305,7 +305,7 @@ dialog {
   color: var(--ink); width: min(630px, calc(100vw - 36px)); max-height: calc(100vh - 40px);
   padding: 0; border: 1px solid var(--edge); border-radius: 12px; box-shadow: 0 12px 40px #17284a30;
 }
-dialog::backdrop { background: #17284a40; }
+dialog::backdrop { top: calc(env(titlebar-area-height, 36px) + 1px); background: #17284a40; }
 .confirm-close-dialog { width: min(410px, calc(100vw - 36px)); }
 .confirm-close-dialog .dialog-form { gap: 14px; padding: 18px; }
 #close-description { color: var(--muted); }

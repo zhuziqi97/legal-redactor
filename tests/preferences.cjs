@@ -147,3 +147,46 @@ test('重复检查合并，关闭自动检查时中止后台请求', async () =>
   assert.equal(calls, 1);
   assert.equal(service.status.kind, 'idle');
 });
+
+test('Windows 原子替换对临时锁退避，永久错误直接返回', async t => {
+  const fs = require('node:fs/promises');
+  const timers = require('node:timers/promises');
+  const waits = [];
+  const errors = ['EPERM', 'EACCES', 'EBUSY', 'EPERM'];
+  const rename = t.mock.method(fs, 'rename', async (source, target) => {
+    assert.deepEqual([source, target], ['staged', 'target']);
+    const code = errors.shift();
+    if (code) throw Object.assign(new Error(code), { code });
+  });
+  t.mock.method(timers, 'setTimeout', async ms => { waits.push(ms); });
+  t.mock.property(process, 'platform', 'win32');
+  const modulePath = require.resolve('../build/replace-file.cjs');
+  const previous = require.cache[modulePath];
+  delete require.cache[modulePath];
+  t.after(() => { require.cache[modulePath] = previous; });
+  const { replaceFile } = require(modulePath);
+  await replaceFile('staged', 'target');
+  assert.equal(rename.mock.callCount(), 5);
+  assert.deepEqual(waits, [15, 30, 60, 120]);
+  errors.push('EBUSY', 'EBUSY', 'EBUSY', 'EBUSY', 'EBUSY');
+  await assert.rejects(replaceFile('staged', 'target'), { code: 'EBUSY' });
+  assert.equal(rename.mock.callCount(), 10);
+  errors.push('ENOENT');
+  await assert.rejects(replaceFile('staged', 'target'), { code: 'ENOENT' });
+  assert.equal(rename.mock.callCount(), 11);
+});
+
+test('诊断日志并发轮转只保留当前文件与上一份文件', async t => {
+  const { directory } = await profile(t);
+  const { createDiagnostics } = require('../build/diagnostics.cjs');
+  const active = join(directory, 'diagnostics.jsonl');
+  const archive = join(directory, 'diagnostics.old.jsonl');
+  await writeFile(archive, 'old');
+  await writeFile(active, 'x'.repeat(2 * 1024 * 1024));
+  const log = createDiagnostics(directory);
+  log.record({ id: 1 });
+  log.record({ id: 2 });
+  await log.flush();
+  assert.equal((await readFile(archive)).length, 2 * 1024 * 1024);
+  assert.equal(await readFile(active, 'utf8'), '{"id":1}\n{"id":2}\n');
+});

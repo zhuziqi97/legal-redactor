@@ -39,7 +39,9 @@ export type WindowSession = Session & {
   file?: ProjectFile;
   initialView?: WorkspaceView;
   resumeOnStartup?: boolean;
-  fileOperation?: boolean;
+  fileOperation?: symbol;
+  rendererGeneration: number;
+  recoverView?: boolean;
   savingTo?: string;
   changeSeq: number;
   analysisRevision: number;

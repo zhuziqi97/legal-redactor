@@ -902,3 +902,92 @@ test('移除最后一份材料后可以搜索、修改、保存、恢复和删�
   await channel(reopenedReview, '撤销上次订正').click();
   await savedMapping.waitFor();
 });
+
+test('各类 Windows 模态框的遮罩避开顶栏，仍拦截窗口内容点击', {skip: process.platform !== 'win32'}, async t => {
+  const project = await open(t);
+  const settings = await settingsWindow(project, 'habits');
+  for (const page of [project.page, settings]) {
+    const dialogs = await page.evaluate(() => {
+      const header = document.querySelector('.title-bar');
+      const probe = document.createElement('button');
+      probe.style.cssText = 'position:fixed;left:2px;top:55px;z-index:10000';
+      document.body.append(probe);
+      const baseline = document.elementFromPoint(5, 60) === probe;
+      const results = [...document.querySelectorAll('dialog')].map(dialog => {
+        dialog.showModal();
+        const observed = {
+          top: parseFloat(getComputedStyle(dialog, '::backdrop').top),
+          height: header.getBoundingClientRect().height,
+          modal: dialog.matches(':modal'),
+          blocked: document.elementFromPoint(5, 60) !== probe,
+        };
+        dialog.close();
+        return observed;
+      });
+      probe.remove();
+      return { baseline, results };
+    });
+    assert.ok(dialogs.baseline);
+    assert.ok(dialogs.results.length >= 2);
+    for (const dialog of dialogs.results) {
+      assert.equal(dialog.top, dialog.height);
+      assert.ok(dialog.modal && dialog.blocked);
+    }
+  }
+});
+
+test('设置窗未修改直接关闭，且两个窗口均拦截意外导航和新窗口', async t => {
+  const project = await open(t);
+  const settings = await settingsWindow(project, 'habits');
+  for (const page of [project.page, settings]) {
+    await page.locator('.title-bar').waitFor();
+    const url = page.url();
+    assert.equal(await page.evaluate(() => {
+      const opened = window.open('about:blank');
+      location.assign('file:///unexpected.txt');
+      return opened === null;
+    }), true);
+    assert.equal(await page.evaluate(() => location.href), url);
+  }
+  const window = await project.app.browserWindow(settings);
+  await Promise.all([settings.waitForEvent('close'), window.evaluate(window => window.close())]);
+});
+
+test('重新加载崩溃的工作区恢复材料并写入诊断，退出保存最后一次窗口尺寸', async t => {
+  const {app, page, directory, settings} = await open(t, {provider: 'cpu'});
+  await add(page, '用于恢复的材料');
+  await output(page).getByText(/【电话/u).first().waitFor();
+  await app.evaluate(async ({BrowserWindow, dialog}) => {
+    dialog.showMessageBox = async () => ({response: 0});
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const reloaded = new Promise(resolve => contents.once('did-finish-load', resolve));
+    contents.forcefullyCrashRenderer();
+    await reloaded;
+  });
+  // Playwright marks the original Page as crashed even after Electron reloads its contents.
+  for (let attempt = 0; ; attempt++) {
+    const recovered = await app.evaluate(({BrowserWindow}) =>
+      BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(
+        "document.body.textContent.includes('用于恢复的材料')",
+      ));
+    if (recovered) break;
+    assert.ok(attempt < 100, '未恢复崩溃前的项目视图');
+    await new Promise(resolve => setTimeout(resolve, 35));
+  }
+  const {width, height} = await app.evaluate(({BrowserWindow, app}) => {
+    const window = BrowserWindow.getAllWindows()[0];
+    const [width, height] = window.getSize();
+    window.setSize(width - 5, height - 5);
+    const [targetWidth, targetHeight] = window.getSize();
+    window.webContents.ipc.once('redaction:close', () => app.quit());
+    return {width: targetWidth, height: targetHeight};
+  });
+  const closed = app.waitForEvent('close');
+  await app.evaluate(({BrowserWindow}) =>
+    BrowserWindow.getAllWindows()[0].webContents.executeJavaScript('window.redaction.closeWorkspace(true)'),
+  ).catch(() => {});
+  await closed;
+  const layout = JSON.parse(await readFile(settings, 'utf8')).usage.window;
+  assert.deepEqual([layout.width, layout.height], [width, height]);
+  assert.match(await readFile(join(directory, 'diagnostics.jsonl'), 'utf8'), /"stage":"renderer-exit","window":"workspace"/);
+});
