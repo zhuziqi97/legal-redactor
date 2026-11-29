@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue';
 import AdjustmentPanel from './components/AdjustmentPanel.vue';
 import AliasPanel from './components/AliasPanel.vue';
 import DocumentReader from './components/DocumentReader.vue';
@@ -10,14 +10,16 @@ import ProjectDialogs from './components/ProjectDialogs.vue';
 import MappingTargetPicker from './components/MappingTargetPicker.vue';
 import type { MappingCategory } from './mapping-search';
 import { useAnalysisQueue } from './analysis-queue';
+import { changePayload, useAdjustmentDraft, type Change } from './adjustment-draft';
+import { useMaterialImport } from './material-import';
+import { useSourceEdit } from './source-edit';
 import RestoreWorkspace from './components/RestoreWorkspace.vue';
 import type { MappingScope, Preferences, SettingsSection, UpdateStatus } from '../engine/preferences';
-import { positionKey, prettyError, recoveryChoicesComplete, type Adjustment, type AdjustmentPreviewResult, type Evidence,
-  type Group, type Issue, type Occurrence, type RangeSuggestion, type Span, type Term,
-  type SourceFile, type ViewOptions, type Workspace } from './model';
+import { positionKey, prettyError, recoveryChoicesComplete, type Adjustment, type Evidence,
+  type Group, type Issue, type Occurrence, type Span, type ViewOptions, type Workspace } from './model';
 import { indexText } from './positions';
 import type { EngineRequest } from '../electron/contract';
-import type { AliasTarget, Change as EngineChange, TargetCodeChoice } from '../engine/workspace-types';
+import type { AliasTarget } from '../engine/workspace-types';
 
 const api = window.redaction;
 const workspace = shallowRef<Workspace>({ documents: [], groups: [], current: null, pending: [], canUndo: false, revision: 0 });
@@ -30,7 +32,7 @@ function applyUpdate(status: UpdateStatus) {
   if (status.kind === 'available') updateVersion.value = status.version;
   else if (status.kind === 'current' || status.kind === 'unavailable') updateVersion.value = '';
 }
-api.onUpdateStatus(applyUpdate);
+onUnmounted(api.onUpdateStatus(applyUpdate));
 void api.settingsInfo().then(({ update }) => applyUpdate(update)).catch(() => {});
 const material = computed(() => workspace.value.current);
 const showReview = computed(() => !!material.value || workspace.value.groups.length > 0 || workspace.value.canUndo);
@@ -45,18 +47,11 @@ function applyPreferences(settings: Preferences, reset: boolean) {
   }
   viewOptions.value = settings.view;
 }
-api.onPreferencesChanged(({ settings }, reset) => applyPreferences(settings, reset));
+onUnmounted(api.onPreferencesChanged(({ settings }, reset) => applyPreferences(settings, reset)));
 const busy = ref(true);
 const openingMaterial = ref(false);
-const sourceEdit = ref<{ id: string; revision: number; base: string; text: string } | null>(null);
-const sourceDirty = computed(() => !!sourceEdit.value && sourceEdit.value.text !== sourceEdit.value.base);
-const sourceError = ref('');
-const revising = ref(false);
-watch(sourceDirty, dirty => api.setDraftDirty(dirty), {flush: 'sync'});
-const previewing = ref(false);
-const suggesting = ref(false);
-const { scanning, queued, scanPhases, scanErrors, identify, startNextAnalysis, cancelScan, removeFromQueue } =
-  useAnalysisQueue(workspace, adopt, announce);
+const analysis = useAnalysisQueue(workspace, adopt, announce);
+const { scanning, queued, scanPhases, scanErrors, identify, cancelScan, removeFromQueue } = analysis;
 const selected = ref<number | null>(null);
 const clicked = ref<number | null>(null);
 const selection = ref<Span | null>(null);
@@ -70,79 +65,9 @@ const overlap = computed(() => {
 const rangeTarget = computed(() => overlap.value[0]?.id ?? quickItem.value?.id);
 const readySelection = computed(() => ready.value && (selection.value || quickItem.value));
 const rangeFor = ref<{ materialId: string; id: number } | null>(null);
-const draft = ref<Adjustment | null>(null);
-const draftKey = ref(0);
-const previewReply = shallowRef<{ key: string; scope: string; result: AdjustmentPreviewResult }>();
-const mergeReply = shallowRef<{ key: string; issue: Issue }>();
-const suggestionReply = shallowRef<{ key: string; rows: RangeSuggestion[]; error?: string }>();
-const suggestionsKey = computed(() => {
-  const edit = draft.value?.originalEdit;
-  return edit && edit.value.trim() && edit.value !== edit.base
-    ? JSON.stringify([draftKey.value, workspace.value.revision, edit.value]) : '';
-});
-const visibleSuggestions = computed(() => suggestionsKey.value && suggestionsKey.value === suggestionReply.value?.key
-  ? suggestionReply.value : null);
-const picked = computed(() => draft.value?.rows.filter(row => draft.value!.chosen.has(positionKey(row))) || []);
-function recoveryTerms(values: Record<string, string>): Record<string, Term> {
-  return Object.fromEntries(Object.entries(values).filter(([, original]) => original).map(([id, original]) => [id, {original}]));
-}
-const draftChange = computed<Change | null>(() => {
-  const active = draft.value;
-  if (!active) return null;
-  const targetCodes = active.targetCodes;
-  const primaries = recoveryTerms(active.primaries);
-  if (active.mode === 'merge') {
-    return active.resolution?.targetId ? {mode: 'merge', groupId: active.groupId, targetId: active.resolution.targetId, targetCodes, primaries} : null;
-  }
-  if (active.mode === 'primary' && active.recoveryOriginal) {
-    return {mode:'primary', groupId:active.groupId, term:{original:active.recoveryOriginal}};
-  }
-  if (active.mode === 'rename') {
-    const code = active.code.trim();
-    const saved = workspace.value.groups.find(item => item.id === active.groupId)?.code;
-    return code && code !== saved && `【${code}】` !== saved ? {mode:'rename', groupId:active.groupId, code} : null;
-  }
-  if (active.mode === 'edit') {
-    const item = workspace.value.groups.find(group => group.id === active.groupId);
-    const positions = Object.values(active.edits);
-    if (!item || !positions.length) return null;
-    return { mode: 'editMapping', groupId: active.groupId, positions, code: item.code, primaries, targetCodes,
-      ...(active.resolution ? { resolution: { ...active.resolution } } : {}) };
-  }
-  if (!picked.value.length || (active.mode === 'bind' && !active.groupId)) return null;
-  const mode = active.mode === 'remove' ? active.keep ? 'keep' : 'review' : active.mode;
-  return {
-    mode, positions: picked.value, primaries, targetCodes,
-    ...(mode === 'create' ? { type: active.type, code: active.code,
-      ...(active.resolution ? { resolution: { ...active.resolution } } : {}) } : {}),
-    ...(mode === 'bind' ? { groupId: active.groupId, ...(active.alias ? {alias: active.alias} : {}) } : {}),
-  };
-});
-const previewKey = computed(() => draftChange.value
-  ? JSON.stringify([draftKey.value, workspace.value.revision, changePayload(draftChange.value)]) : '');
-const visibleImpact = computed(() => previewKey.value && previewKey.value === previewReply.value?.key
-  ? previewReply.value.result : null);
-const mergeKey = computed(() => {
-  if (!draft.value || !['edit', 'create'].includes(draft.value.mode) || !draftChange.value) return '';
-  const { resolution: _resolution, rebindPositions: _rebind, primaries: _primaries, targetCodes: _codes, ...selection } = changePayload(draftChange.value);
-  return JSON.stringify([draftKey.value, workspace.value.revision, selection]);
-});
-const mergePrompt = computed(() => mergeKey.value === mergeReply.value?.key ? mergeReply.value.issue : null);
-watch(mergeKey, () => { if (draft.value) draft.value.resolution = null; });
-const transferScope = computed(() => {
-  if (!draftChange.value) return '';
-  const {primaries: _primaries, targetCodes: _codes, ...choice} = changePayload(draftChange.value);
-  return JSON.stringify([draftKey.value, workspace.value.revision, choice]);
-});
-const previewSources = computed(() => {
-  const reply = previewReply.value;
-  return reply?.scope === transferScope.value && 'preview' in reply.result ? reply.result.preview.sources : [];
-});
-const codeChoiceReply = shallowRef<{ scope: string; choices: TargetCodeChoice[] }>();
-const targetCodeChoices = computed(() => codeChoiceReply.value?.scope === transferScope.value ? codeChoiceReply.value.choices : []);
-watch(() => [draftKey.value, draft.value?.groupId, draft.value?.resolution?.targetId], (next, previous) => {
-  if (draft.value && next.some((value, index) => value !== previous[index])) draft.value.targetCodes = {};
-});
+const { draft, draftKey, draftChange, picked, visibleImpact, visibleSuggestions, mergePrompt, previewSources,
+  previewing, suggesting, targetCodeChoices, makeDraft, setOriginal, register } =
+  useAdjustmentDraft(workspace, busy, run, () => quickItem.value?.type, () => { rangeFor.value = null; });
 const pendingOutput = computed(() => {
   const active = draft.value;
   const id = material.value?.id;
@@ -157,40 +82,23 @@ const pendingOutput = computed(() => {
   if (active.mode !== 'rename' && active.mode !== 'merge') return false;
   return workspace.value.groups.find(item => item.id === active.groupId)?.occurrences.some(row => row.materialId === id) ?? false;
 });
+const { sourceEdit, sourceDirty, sourceError, revising, discardSourceDialog, confirmSourceDiscard,
+  beginSourceEdit, endSourceEdit, applySourceEdit } = useSourceEdit({
+  material, busy, analysis, adjustmentOpen: () => !!draft.value || !!rangeFor.value, clearQuick, run, adopt, announce,
+});
 const canOutput = computed(() => !busy.value && ready.value && !sourceEdit.value && !pendingOutput.value);
 const issues = ref<Issue[]>([]);
 const notice = ref({ text: '', error: false });
 const reader = ref<InstanceType<typeof DocumentReader>>();
 const review = ref<InstanceType<typeof ReviewPanel>>();
-const importDialog = ref<HTMLDialogElement>();
-const discardSourceDialog = ref<InstanceType<typeof DecisionDialog>>();
 const unavailableDeviceDialog = ref<InstanceType<typeof DecisionDialog>>();
 const projectDialogs = ref<InstanceType<typeof ProjectDialogs>>();
 const projectBusy = computed(() => projectDialogs.value?.projectBusy ?? false);
 const materialDialog = ref<HTMLDialogElement>();
 const materialEdit = reactive({action:'rename' as 'rename' | 'delete', id:'', title:'', error:''});
-const inputText = ref<HTMLTextAreaElement>();
-const input = reactive({ title: '', text: '', path: null as string | null });
-const importFilename = computed(() => input.path?.split(/[\\/]/).at(-1));
-const openingImport = ref(false);
-const extractingWord = ref(false);
-const importEncodingTitle = ref('');
-const importError = ref('');
-const importPreview = computed(() => {
-  const text = input.text;
-  if (!input.path || text.length <= 300_000) return null;
-  let count = 0;
-  let end = 0;
-  for (const character of text) {
-    if (++count <= 20_000) end += character.length;
-  }
-  return count > 300_000 ? { count, excerpt: text.slice(0, end) } : null;
-});
-const previewText = computed({
-  get: () => importPreview.value?.excerpt ?? input.text,
-  set: (text: string) => { input.text = text; },
-});
-let pasteDraft = { title: '', text: '' };
+const { importDialog, inputText, input, importFilename, openingImport, extractingWord, importEncodingTitle,
+  importError, importPreview, previewText, showImport, pickFile, cancelImport, readSimplifiedChinese, clearImport, pasteInstead } =
+  useMaterialImport(busy, clearQuick);
 const groupDialog = ref<HTMLDialogElement>();
 const groupDialogKey = ref(0);
 const groupAction = ref<'merge' | 'delete'>('merge');
@@ -210,6 +118,7 @@ const evidence = computed(() => material.value?.evidence.find(link => {
   return row && (link.object_start === row.start || row.definitions?.includes(link.start) || row.sourceDefinitions?.includes(link.start));
 }));
 let timer: ReturnType<typeof setTimeout> | undefined;
+onUnmounted(() => clearTimeout(timer));
 
 function announce(text = '', error = false, brief = false) {
   clearTimeout(timer);
@@ -340,22 +249,6 @@ async function locate(issue: Issue) {
   }
 }
 
-function showImport() {
-  if (busy.value) return;
-  clearQuick();
-  Object.assign(input, { title: '', text: '', path: null });
-  pasteDraft = { title: '', text: '' };
-  importEncodingTitle.value = '';
-  importError.value = '';
-  importDialog.value?.showModal();
-  inputText.value?.focus();
-}
-function adoptImport({ title, text, path }: SourceFile) {
-  if (!input.path) pasteDraft = { title: input.title, text: input.text };
-  Object.assign(input, { title, text, path });
-  importEncodingTitle.value = '';
-}
-
 async function toggleSidebar() {
   try {
     const { settings } = await api.changePreferences({ sidebarCollapsed: !collapsed.value });
@@ -374,68 +267,11 @@ function openSettings(section?: SettingsSection) {
   void api.openSettings(section).catch(error => announce(prettyError(error), true));
 }
 
-api.onInferenceUnavailable(async () => {
+onUnmounted(api.onInferenceUnavailable(async () => {
   if (await unavailableDeviceDialog.value?.ask({ title: '所选推理设备不可用', accept: '重新选择', cancel: '稍后' })) {
     openSettings('inference');
   }
-});
-
-api.onWordExtracting(() => {
-  if (!openingImport.value) return;
-  importEncodingTitle.value = '';
-  extractingWord.value = true;
-});
-
-async function pickFile() {
-  if (busy.value) return;
-  busy.value = true;
-  openingImport.value = true;
-  importError.value = '';
-  try {
-    const file = await api.open();
-    if (file && 'requiresEncoding' in file) importEncodingTitle.value = file.title;
-    else if (file) adoptImport(file);
-  } catch (error) {
-    importEncodingTitle.value = '';
-    importError.value = prettyError(error);
-  } finally {
-    extractingWord.value = false;
-    openingImport.value = false;
-    busy.value = false;
-  }
-}
-function cancelImport() {
-  if (extractingWord.value) api.cancelWordImport();
-  else if (!busy.value) importDialog.value?.close();
-}
-async function readSimplifiedChinese() {
-  if (busy.value) return;
-  busy.value = true;
-  importError.value = '';
-  try {
-    const file = await api.decodeImport();
-    if (file) adoptImport(file);
-  } catch (error) {
-    importError.value = prettyError(error);
-  } finally {
-    busy.value = false;
-  }
-}
-function clearImport() {
-  api.clearImport();
-  Object.assign(input, { title: '', text: '', path: null });
-  pasteDraft = { title: '', text: '' };
-  importEncodingTitle.value = '';
-  importError.value = '';
-}
-
-function pasteInstead() {
-  api.clearImport();
-  if (input.path) Object.assign(input, pasteDraft, { path: null });
-  importEncodingTitle.value = '';
-  importError.value = '';
-  void nextTick(() => inputText.value?.focus());
-}
+}));
 
 async function manageMaterial(action: typeof materialEdit.action, id: string) {
   const item = workspace.value.documents.find(doc => doc.id === id);
@@ -482,53 +318,6 @@ async function addMaterial() {
   identify();
 }
 
-function confirmSourceDiscard(action: 'switch' | 'add') {
-  return discardSourceDialog.value?.ask({
-    title: '原文有未应用的修改',
-    detail: action === 'switch' ? '要放弃修改并切换材料吗？' : '要放弃修改并添加新材料吗？',
-    accept: action === 'switch' ? '放弃并切换' : '放弃并添加', cancel: '取消', focusCancel: true,
-  });
-}
-
-function beginSourceEdit() {
-  const doc = material.value;
-  if (!doc || busy.value || scanning.value === doc.id || queued.value.includes(doc.id) || draft.value || rangeFor.value) return;
-  clearQuick();
-  sourceError.value = '';
-  sourceEdit.value = {id: doc.id, revision: doc.revision, base: doc.text, text: doc.text};
-}
-
-function endSourceEdit() {
-  sourceEdit.value = null;
-  sourceError.value = '';
-}
-
-async function applySourceEdit() {
-  const edit = sourceEdit.value;
-  if (!edit || !sourceDirty.value || !edit.text.trim() || busy.value || scanning.value) return;
-  const {id, revision, text} = edit;
-  revising.value = true;
-  scanning.value = id;
-  scanPhases[id] = '正在识别修改范围';
-  sourceError.value = '';
-  announce();
-  try {
-    const result = await run({op: 'reviseMaterial', materialId: id, revision, text});
-    adopt(result.view, true);
-    delete scanErrors[id];
-    endSourceEdit();
-    announce('已应用原文修改', false, true);
-  } catch (error) {
-    const message = prettyError(error);
-    sourceError.value = message.includes('已取消') ? '已取消识别，可继续编辑或重新提交。' : message;
-  } finally {
-    delete scanPhases[id];
-    scanning.value = null;
-    revising.value = false;
-    void startNextAnalysis();
-  }
-}
-
 function fromDocument(id: number) {
   if (!ready.value || busy.value || sourceEdit.value) return;
   clicked.value = id;
@@ -539,38 +328,6 @@ function fromDocument(id: number) {
 function trackSelection(span: Span | null) {
   selection.value = span;
   if (span) clicked.value = null;
-}
-
-function makeDraft(mode: Adjustment['mode'], options: Partial<Adjustment> = {}) {
-  draftKey.value++;
-  draft.value = {
-    mode, title: '新建映射', groupId: '', fixedTarget: false, type: quickItem.value?.type || 'person',
-    code: '', query: '', scope: 'all', rows: [], searchKeys: new Set(), chosen: new Set(), primaries: {}, targetCodes: {}, keep: false,
-    edits: {}, resolution: null,
-    error: '', issue: null, searched: false, ...options,
-  };
-  return draft.value;
-}
-function setOriginal(value: string) {
-  const active = draft.value;
-  const edit = active?.originalEdit;
-  if (!active || !edit || value === edit.value) return;
-  edit.value = value;
-  rangeFor.value = null;
-  edit.manual = {};
-  active.edits = {};
-  active.chosen.clear();
-  active.error = '';
-  active.issue = null;
-}
-function register(active: Adjustment, rows: Occurrence[], choose = false) {
-  const indexed = new Map(active.rows.map(row => [positionKey(row), row]));
-  for (const row of rows) {
-    const key = positionKey(row);
-    indexed.set(key, row);
-    if (choose) active.chosen.add(key);
-  }
-  active.rows = [...indexed.values()];
 }
 
 async function getSelection(): Promise<Occurrence | null> {
@@ -692,78 +449,6 @@ async function keepSelection() {
   const row = await getSelection().catch(error => { announce(prettyError(error), true); return null; });
   if (row) await commit({ mode: 'keep', positions: [row] });
 }
-
-type Change = Omit<EngineChange, 'positions' | 'rebindPositions'> & { positions?: Occurrence[]; rebindPositions?: Occurrence[]; term?: Term };
-
-function positionPayload({ materialId, itemId, start, end }: Occurrence) {
-  return { materialId, itemId, start, end };
-}
-
-function changePayload(change: Change): EngineChange {
-  const { positions, rebindPositions, term, alias, targetCodes, ...details } = change;
-  return {
-    ...details,
-    ...(positions ? { positions: positions.map(positionPayload) } : {}),
-    ...(rebindPositions ? { rebindPositions: rebindPositions.map(positionPayload) } : {}),
-    ...(term ? { term: { original: term.original } } : {}),
-    ...(alias ? { alias: { original: alias.original, code: alias.code } } : {}),
-    ...(targetCodes ? {targetCodes: {...targetCodes}} : {}),
-  };
-}
-
-watch([suggestionsKey, busy], ([key, locked], _, onCleanup) => {
-  if (!key || locked || suggestionReply.value?.key === key) return;
-  const timer = setTimeout(async () => {
-    const active = draft.value;
-    const edit = active?.originalEdit;
-    if (!active?.groupId || !edit || busy.value || suggestionsKey.value !== key || suggestionReply.value?.key === key) return;
-    suggesting.value = true;
-    try {
-      const rows = await run({ op: 'editSuggestions', groupId: active.groupId, text: edit.value,
-        original: edit.base, ...(edit.origin ? { origin: positionPayload(edit.origin) } : {}) });
-      if (suggestionsKey.value !== key) return;
-      suggestionReply.value = { key, rows };
-      if (edit.origin && rows.length === 1) {
-        const row = rows[0];
-        const at = positionKey(row.original);
-        if (row.candidates.length === 1 && row.candidates[0].clear && !edit.manual[at]) active.edits[at] = row.candidates[0].position;
-      }
-    } catch (error) {
-      if (suggestionsKey.value === key) suggestionReply.value = { key, rows: [], error: prettyError(error) };
-    } finally {
-      suggesting.value = false;
-    }
-  }, 120);
-  onCleanup(() => clearTimeout(timer));
-});
-
-watch([previewKey, busy], ([key, locked], _, onCleanup) => {
-  if (!key || locked || previewReply.value?.key === key) return;
-  const timer = setTimeout(async () => {
-    const change = draftChange.value;
-    if (!change || busy.value || previewKey.value !== key || previewReply.value?.key === key) return;
-    const conflictKey = mergeKey.value;
-    const scope = transferScope.value;
-    previewing.value = true;
-    busy.value = true;
-    try {
-      const result = await api.engine({ op: 'previewAdjustment', change: changePayload(change) });
-      previewReply.value = { key, scope, result };
-      if ('issue' in result && result.issue.merge) mergeReply.value = { key: conflictKey, issue: result.issue };
-      if ('issue' in result && result.issue.targetCodeChoices) {
-        const choices = new Map(targetCodeChoices.value.map(choice => [choice.original, choice]));
-        for (const choice of result.issue.targetCodeChoices) choices.set(choice.original, choice);
-        codeChoiceReply.value = {scope, choices: [...choices.values()]};
-      }
-    } catch (error) {
-      previewReply.value = { key, scope, result: { error: prettyError(error) } };
-    } finally {
-      previewing.value = false;
-      busy.value = false;
-    }
-  }, 120);
-  onCleanup(() => clearTimeout(timer));
-});
 
 async function commit(change: Change, report = (message: string, _issue?: Issue) => announce(message, true), expectedRevision?: number) {
   if (busy.value) return false;

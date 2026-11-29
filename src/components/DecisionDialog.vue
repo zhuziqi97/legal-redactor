@@ -1,34 +1,22 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, ref, shallowRef, useId } from 'vue';
+import { createDecisionQueue } from '../decision-queue';
 
 type Decision = { title: string; detail?: string; accept: string; cancel?: string; focusCancel?: boolean };
 const dialog = ref<HTMLDialogElement>();
 const choice = shallowRef<Decision>();
 const titleId = useId();
 const detailId = useId();
-let resolveChoice: ((accepted: boolean) => void) | undefined;
-
-function finish(accepted: boolean) {
-  const resolve = resolveChoice;
-  resolveChoice = undefined;
-  choice.value = undefined;
-  resolve?.(accepted);
-}
-
-function ask(options: Decision): Promise<boolean> {
-  if (resolveChoice) return Promise.resolve(false);
-  return new Promise(resolve => {
-    resolveChoice = resolve;
-    choice.value = options;
-    void nextTick(() => {
-      if (!dialog.value) return finish(false);
-      dialog.value.returnValue = '';
-      dialog.value.showModal();
-    });
+const { ask, finish, dispose } = createDecisionQueue<Decision>(options => {
+  choice.value = options;
+  void nextTick(() => {
+    if (!dialog.value) return finish(false);
+    dialog.value.returnValue = '';
+    dialog.value.showModal();
   });
-}
+}, () => { choice.value = undefined; });
 
-onUnmounted(() => finish(false));
+onUnmounted(dispose);
 defineExpose({ ask });
 </script>
 

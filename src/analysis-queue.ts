@@ -1,4 +1,4 @@
-import { reactive, ref, type Ref } from 'vue';
+import { onUnmounted, reactive, ref, type Ref } from 'vue';
 import { prettyError, type Workspace } from './model';
 
 export function useAnalysisQueue(workspace: Readonly<Ref<Workspace>>, adopt: (view: Workspace) => void,
@@ -59,7 +59,7 @@ export function useAnalysisQueue(workspace: Readonly<Ref<Workspace>>, adopt: (vi
       announce(prettyError(error), true);
     }
   }
-  api.onProgress(phase => { if (scanning.value && !scanPhases[scanning.value]?.startsWith('正在取消')) scanPhases[scanning.value] = phase; });
+  onUnmounted(api.onProgress(phase => { if (scanning.value && !scanPhases[scanning.value]?.startsWith('正在取消')) scanPhases[scanning.value] = phase; }));
 
   function removeFromQueue(id: string) {
     queued.value = queued.value.filter(value => value !== id);

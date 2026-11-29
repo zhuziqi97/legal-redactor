@@ -101,18 +101,18 @@ function apply(snapshot: PreferenceSnapshot) {
 }
 
 watch(() => dirty.value || cpuThreadInput.value !== null, api.setSettingsDirty, { flush: 'sync' });
-api.onPreferencesChanged(apply);
-api.onSettingsSection(next => { section.value = next; });
-api.onUpdateStatus(status => { update.value = status; });
-api.onInferenceStatus(status => { inference.value = status; });
-api.onConfirmClose(() => {
+onUnmounted(api.onPreferencesChanged(apply));
+onUnmounted(api.onSettingsSection(next => { section.value = next; }));
+onUnmounted(api.onUpdateStatus(status => { update.value = status; }));
+onUnmounted(api.onInferenceStatus(status => { inference.value = status; }));
+onUnmounted(api.onConfirmClose(() => {
   commitCpuThreadInput();
   if (saving.value) return;
   if (!dirty.value) return api.confirmSettingsClose();
   if (closeDialog.value?.open) return;
   hideDeviceTooltip();
   closeDialog.value?.showModal();
-});
+}));
 onMounted(async () => {
   window.addEventListener('resize', hideDeviceTooltip);
   try {

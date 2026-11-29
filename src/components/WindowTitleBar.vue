@@ -11,9 +11,9 @@ const mac = ref(false);
 const menus = shallowRef<WindowChrome['menus']>([]);
 const view = shallowRef(defaultPreferences().view);
 const viewErrorDialog = ref<InstanceType<typeof DecisionDialog>>();
-api.onViewSaveFailed(() => {
+onUnmounted(api.onViewSaveFailed(() => {
   void viewErrorDialog.value?.ask({ title: '无法保存视图设置。', accept: '知道了' });
-});
+}));
 const menuBar = ref<HTMLElement>();
 const active = ref(0);
 const opened = ref(-1);
@@ -79,11 +79,12 @@ function dismissOutside(event: PointerEvent) {
 }
 const dismissOnBlur = () => closeMenu();
 
+if (!props.isSettings) {
+  onUnmounted(api.onWindowTitle(value => { title.value = value; }));
+  onUnmounted(api.onPreferencesChanged(({ settings }) => { view.value = settings.view; }));
+}
+
 onMounted(async () => {
-  if (!props.isSettings) {
-    api.onWindowTitle(value => { title.value = value; });
-    api.onPreferencesChanged(({ settings }) => { view.value = settings.view; });
-  }
   const chrome = await api.windowChrome();
   title.value = chrome.title;
   mac.value = chrome.mac;

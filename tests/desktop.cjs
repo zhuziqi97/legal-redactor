@@ -1002,13 +1002,14 @@ test('导入按路径跳过大 DOCX 图片，可取消后重新打开，伪 TXT 
   }, file);
   await choose(path);
   const cancelled = await page.evaluate(async () => {
-    window.redaction.onWordExtracting(() => window.redaction.cancelWordImport());
+    const unsubscribe = window.redaction.onWordExtracting(() => {
+      unsubscribe();
+      window.redaction.cancelWordImport();
+    });
     return window.redaction.open();
   });
   assert.equal(cancelled, null);
 
-  // Reload the renderer to remove the event callback before exercising the actual import form.
-  await page.reload();
   await channel(page, '添加文本材料').first().click();
   const importer = role(page, '添加文本材料');
   await channel(importer, '打开文件').click();
@@ -1052,4 +1053,35 @@ test('从桌面打开异常压缩项目会提示重新选择，随后可以继�
   await page.locator('#redact-panel').getByText(/项目文件的压缩结构异常/u).waitFor();
   await add(page, '重试后可添加材料');
   await page.locator('#source-text').getByText('备注：材料已核对。').waitFor();
+});
+
+test('DecisionDialog 保留连续触发的两个确认，Preload 退订只移除对应监听器', async t => {
+  const {app, page} = await open(t);
+  await page.getByRole('heading', {name: '法律文档脱敏'}).waitFor();
+  await page.evaluate(() => {
+    const calls = [];
+    const remove = window.redaction.onViewSaveFailed(() => calls.push('removed'));
+    window.redaction.onViewSaveFailed(() => calls.push('kept'));
+    remove();
+    remove();
+    window.testViewWarningCalls = calls;
+  });
+  await app.evaluate(({BrowserWindow}) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    contents.send('redaction:view-save-failed');
+    contents.send('redaction:view-save-failed');
+  });
+  const confirmation = role(page, '无法保存视图设置。');
+  await confirmation.waitFor();
+  await page.waitForFunction(() => window.testViewWarningCalls.length >= 2);
+  assert.deepEqual(await page.evaluate(() => window.testViewWarningCalls), ['kept', 'kept']);
+  // Waiting for the close event prevents the second click from hitting the first dialog.
+  await confirmation.evaluate(dialog => {
+    window.nextWarning = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+  });
+  await channel(confirmation, '知道了').click();
+  await page.evaluate(() => window.nextWarning.then(() => undefined));
+  await confirmation.waitFor();
+  await channel(confirmation, '知道了').click();
+  await confirmation.waitFor({state: 'hidden'});
 });

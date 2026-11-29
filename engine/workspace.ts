@@ -3,13 +3,17 @@ import { availableDisplay, displayBase, projectAreas } from './display.js';
 import { NUMBER_KINDS, PERSON_VALUE, TITLE } from './field-rules.js';
 import { hit, readFields, typicalName, type Hit, type Layout } from './fields.js';
 import { buildPlan, completeNumber, labels, normalized, reviewDecisions, sourceValues, validCode, type Action, type Scan } from './pipeline.js';
-import { amend, checkedOutput, displayCode, requireDecisions, viewMaterial, type MaterialItem } from './review.js';
+import { amend, checkedOutput, displayCode, requireDecisions, viewMaterial } from './review.js';
 import { project, projectRelation, revisionBlocks, revisionRanges } from './revision.js';
-import { bisect, indexOf, keyOf, length, lineNumber, rule, slice, trim, type Span } from './text.js';
+import { bisect, indexOf, keyOf, length, rule, slice, trim } from './text.js';
+import { adjustmentImpact, sourceImpacts } from './workspace-impact.js';
+import { occurrence, workspaceView } from './workspace-view.js';
 import type {
   Change, CodeOccupant, Group, Issue, Material, MergeOption, MergeReason, Occurrence, Position, PreviousReview, Request, Row,
   TargetCodeChoice, Workspace,
 } from './workspace-types.js';
+
+export { materialView } from './workspace-view.js';
 
 const identifiers = new Set([...NUMBER_KINDS, 'case_number', 'social', 'email', 'uscc']);
 const shortName = rule('(?:小|老|阿)[\\u3400-\\u9fff]');
@@ -70,51 +74,6 @@ function findGroup(state: Workspace, id?: string) {
 const compatible = (left: string, right: string) => left === right || (
   ['person', 'nickname'].includes(left) && ['person', 'nickname'].includes(right)
 );
-
-function occurrence(doc: Material, row: Pick<Row, 'start' | 'end'> & Partial<Row>): Occurrence {
-  const {start, end} = row;
-  const {text} = doc;
-  return {
-    materialId: doc.id, title: doc.title, itemId: row.id ?? null, start, end, line: lineNumber(text, start),
-    original: slice(text, start, end), before: slice(text, Math.max(0, start - 22), start).split('\n').at(-1)!,
-    after: slice(text, end, end + 25).split('\n')[0], replacement: row.replacement ?? '',
-    group: row.group ?? null, action: row.action ?? null,
-  };
-}
-
-function materialSummary(doc: Material, output: string, pending: number) {
-  return {id: doc.id, title: doc.title, revision: doc.revision ?? 1,
-    status: doc.decisions ? 'ready' as const : 'unrecognized' as const, pending,
-    exportState: doc.exported == null ? null : doc.exported === output ? 'current' as const : 'changed' as const};
-}
-
-export function materialView(doc: Material) {
-  const result = viewMaterial(doc);
-  const pending = result.items.reduce((count, row) => count + Number(row.action === 'review'), 0);
-  return {...materialSummary(doc, result.output, pending), text: doc.text, ...result, previousOutput: doc.previousOutput ?? null};
-}
-
-function workspaceView(state: Workspace) {
-  const groups = Object.fromEntries(Object.entries(state.groups).map(([id, group]) =>
-    [id, {...group, occurrences: [] as Occurrence[]}]));
-  const documents = [];
-  const pending: Occurrence[] = [];
-  let current: ReturnType<typeof materialView> | null = null;
-  for (const doc of state.materials) {
-    const result = viewMaterial(doc);
-    let count = 0;
-    for (const row of result.items) {
-      if (row.action === 'review') {
-        pending.push(occurrence(doc, row));
-        count++;
-      } else if (row.group) groups[row.group].occurrences.push(occurrence(doc, row));
-    }
-    const summary = materialSummary(doc, result.output, count);
-    documents.push(summary);
-    if (doc.id === state.activeId) current = {...summary, text: doc.text, ...result, previousOutput: doc.previousOutput ?? null};
-  }
-  return {documents, current, groups: Object.values(groups), pending, canUndo: state.undo !== null, revision: state.revision};
-}
 
 function normalizedText(input: string) {
   const text = input.replace(/\r\n?/gu, '\n');
@@ -1005,99 +964,6 @@ function removeMaterial(state: Workspace, doc: Material) {
   const index = state.materials.indexOf(doc);
   state.materials.splice(index, 1);
   if (state.activeId === doc.id) state.activeId = state.materials[Math.min(index, state.materials.length - 1)]?.id ?? null;
-}
-
-const maskedRanges = (rows: Row[]): Span[] => rows.filter(row => row.action !== 'keep').map(row => [row.start, row.end]);
-
-function restoredRanges(before: Span[], after: Span[]) {
-  const restored: Span[] = [];
-  let index = 0;
-  for (const [start, end] of before) {
-    while (index < after.length && after[index][1] <= start) index++;
-    let cursor = start;
-    let next = index;
-    while (next < after.length && after[next][0] < end) {
-      const [left, right] = after[next++];
-      if (left > cursor) restored.push([cursor, left]);
-      cursor = Math.max(cursor, right);
-    }
-    if (cursor < end) restored.push([cursor, end]);
-  }
-  return restored;
-}
-
-function outputOffset(items: MaterialItem[], offset: number) {
-  const row = items.findLast(item => item.end <= offset);
-  return row ? offset + row.output_end - row.end : offset;
-}
-
-function adjustmentImpact(doc: Material, before: ReturnType<typeof viewMaterial>, after: ReturnType<typeof viewMaterial>) {
-  const old = new Map(before.items.map(row => [keyOf(row.start, row.end), row]));
-  const next = new Map(after.items.map(row => [keyOf(row.start, row.end), row]));
-  const intervals: Span[] = [];
-  const ranges = [...new Set([...old.keys(), ...next.keys()])].flatMap(key => {
-    const a = old.get(key);
-    const b = next.get(key);
-    if (a?.action === b?.action && a?.replacement === b?.replacement && a?.group === b?.group) return [];
-    const row = a ?? b!;
-    return [[row.start, row.end] as Span];
-  }).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  for (const [start, end] of ranges) {
-    const previous = intervals.at(-1);
-    if (previous && start < previous[1]) previous[1] = Math.max(end, previous[1]);
-    else intervals.push([start, end]);
-  }
-
-  const restored = restoredRanges(maskedRanges(before.items), maskedRanges(after.items));
-  const changes = intervals.map(([start, end]) => {
-    let cursor = outputOffset(after.items, start);
-    const newEnd = outputOffset(after.items, end);
-    const oldStart = outputOffset(before.items, start);
-    const oldEnd = outputOffset(before.items, end);
-    const parts: {text: string; restored?: true}[] = [];
-    for (const [a, b] of restored) {
-      if (start > a || b > end) continue;
-      const left = outputOffset(after.items, a);
-      const right = outputOffset(after.items, b);
-      if (left > cursor) parts.push({text: slice(after.output, cursor, left)});
-      parts.push({text: slice(after.output, left, right), restored: true});
-      cursor = right;
-    }
-    if (cursor < newEnd) parts.push({text: slice(after.output, cursor, newEnd)});
-    return {start, end, line: lineNumber(doc.text, start), before: slice(before.output, oldStart, oldEnd), after: parts};
-  });
-  const affectsOutput = before.output !== after.output || ranges.length > 0
-    && JSON.stringify(before.items.map(row => [row.start, row.end, row.action, row.type])) !==
-      JSON.stringify(after.items.map(row => [row.start, row.end, row.action, row.type]));
-  return {materialId: doc.id, title: doc.title, changes, affectsOutput, removedCount: [...old.keys()].filter(key => !next.has(key)).length,
-    restoredCount: restored.length};
-}
-
-function sourceImpacts(before: Workspace, after: Workspace, destination?: string) {
-  function originals(state: Workspace) {
-    const grouped = new Map<string, string[]>();
-    for (const doc of state.materials) {
-      for (const row of doc.decisions ?? []) {
-        if (row.action !== 'replace' || !row.group) continue;
-        if (!grouped.has(row.group)) grouped.set(row.group, []);
-        grouped.get(row.group)!.push(row.original);
-      }
-    }
-    return grouped;
-  }
-  const next = originals(after);
-  return [...originals(before)].flatMap(([id, originals]) => {
-    const group = before.groups[id];
-    const remaining = next.get(id) ?? [];
-    const primary = after.groups[id]?.primary;
-    const changed = primary !== undefined && primary !== group.primary;
-    if (!changed && (id === destination || remaining.length >= originals.length)) return [];
-    return [{
-      id, code: group.code, primary: group.primary, moved: Math.max(0, originals.length - remaining.length),
-      remaining: remaining.length, nextPrimary: changed ? primary : undefined,
-      terms: changed && !remaining.includes(group.primary) ? [...new Set(remaining)] : [],
-    }];
-  });
 }
 
 function previewAdjustment(state: Workspace, change: Change, newId: NewId) {
