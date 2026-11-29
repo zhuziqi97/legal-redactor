@@ -4,7 +4,7 @@ const { app, dialog } = require('electron') as typeof import('electron');
 const { existsSync } = require('node:fs') as typeof import('node:fs');
 const { realpath, stat } = require('node:fs/promises') as typeof import('node:fs/promises');
 const { basename, dirname, extname, join } = require('node:path') as typeof import('node:path');
-const { projectProtection, readProject, writeProject } = require('./project-file.cjs') as typeof import('./project-file.js');
+const { projectProtection, readProjectView, writeProject } = require('./project-file.cjs') as typeof import('./project-file.js');
 const { hasProjectContent, projectDirty, updateProjectTitle, serialize } = require('./workspace-session.cjs') as typeof import('./workspace-session.js');
 
 const comparablePath = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
@@ -100,15 +100,14 @@ function createProjectActions({sessions, lastProject, preferredDirectory, rememb
     }
     if (isSavingTo(path)) throw new Error('项目正在保存，请稍后再打开。');
     const { mtimeMs, size } = await stat(path);
-    const opened = await readProject(path, password);
+    const opened = await readProjectView(path, password);
     if (generation !== session.rendererGeneration) return null;
     if ('locked' in opened) {
       session.unlockPath = path;
       return { locked: true, title: basename(path, extname(path)) };
     }
     session.unlockPath = undefined;
-    const { state, protection } = opened;
-    const { view } = await (await (import('./engine/workspace.js' as string) as Promise<typeof import('../engine/workspace.js')>)).runWorkspace(state, { op: 'view' });
+    const { state, protection, view } = opened;
     const file = { path, mtimeMs, size };
     return serialize(session, () => {
       if (generation !== session.rendererGeneration || session.window.isDestroyed()) return null;

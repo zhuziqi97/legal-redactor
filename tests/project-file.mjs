@@ -300,3 +300,12 @@ test('v1 项目旧案号继续导出，只有重新识别该行才将附号纳�
   assert.match(output, /^姓名：【当事人甲】\n\n案号：【[^】]+】\n\n材料已复核。$/u);
   assert.equal(edited.view.current.items.find(row => row.type === 'case_number').original, base + '之三');
 });
+
+test('项目 Worker 在解压正文前拒绝过多条目和异常压缩比', async t => {
+  const { suspiciousArchive } = await import('./project-archive-fixture.cjs');
+  const path = await localProject(t);
+  for (const kind of ['entries', 'expansion']) {
+    await writeFile(path, await suspiciousArchive(kind));
+    await assert.rejects(readProject(path), /压缩结构异常/u);
+  }
+});

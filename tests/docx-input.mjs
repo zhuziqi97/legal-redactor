@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readWordInput} from '../build/word-input.cjs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readWordInput, readWordFile } from '../build/word-input.cjs';
 import {makeDocx} from './docx-fixture.cjs';
 
 const paragraph = text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
@@ -24,4 +27,15 @@ test('Word 正文与表格按出现顺序转为纯文本，保留空单元格和
 test('损坏的 DOCX 与没有正文的 DOCX 给出不同读取提示', async () => {
   await assert.rejects(readWordInput(Buffer.from('not a Word document')), /无法读取 DOCX/u);
   await assert.rejects(readWordInput(await makeDocx('<w:p/>')), /没有可识别的正文/u);
+});
+
+test('按路径提取 DOCX 正文可跳过大幅损坏的媒体条目', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'redactor-docx-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, '扫描材料.docx');
+  const bytes = await makeDocx(paragraph('扫描材料的正文'), { mediaBytes: 32 * 1024 * 1024 });
+  const mediaStart = bytes.indexOf('word/media/image1.png');
+  bytes[mediaStart + 1024] = 0xff; // CRC no longer matches, but the media is never inflated.
+  await writeFile(path, bytes);
+  assert.equal(await readWordFile(path), '扫描材料的正文');
 });

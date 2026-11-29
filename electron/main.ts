@@ -4,10 +4,10 @@ if (process.platform === 'linux') process.env.FC_LANG ||= 'zh-cn';
 
 const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net, screen, shell } = require('electron') as typeof import('electron');
 const { existsSync, mkdirSync, statSync } = require('node:fs') as typeof import('node:fs');
-const { readFile, writeFile, realpath, mkdtemp, rm } = require('node:fs/promises') as typeof import('node:fs/promises');
+const { readFile, writeFile, realpath, mkdtemp, rm, stat } = require('node:fs/promises') as typeof import('node:fs/promises');
 const { replaceFile } = require('./replace-file.cjs') as typeof import('./replace-file.js');
 const { Worker } = require('node:worker_threads') as typeof import('node:worker_threads');
-const { decodeInput } = require('./text-input.cjs') as typeof import('./text-input.js');
+const { readTextInput } = require('./text-input.cjs') as typeof import('./text-input.js');
 const { findOriginal } = require('./text-engine.cjs') as typeof import('./text-engine.js');
 import type { ProjectSnapshot, Session, WindowSession } from './session-types.js';
 const { projectDirty, projectChanged, projectTitle, updateProjectTitle, serialize } =
@@ -151,33 +151,47 @@ function windowSession(sender: { id: number }) {
   return session;
 }
 
-function decodeImport(session: Session, restoring: boolean, encoding?: 'gb18030'): ImportSelection {
+function characterCount(text: string) {
+  let count = 0;
+  for (const _character of text) count++;
+  return count;
+}
+
+async function decodeImport(session: Session, restoring: boolean, encoding?: 'gb18030'): Promise<ImportSelection | null> {
   const slot = restoring ? 'restoreInput' : 'importInput';
   const source = session[slot];
   if (!source) throw new Error('请先打开 TXT 文件。');
   const started = performance.now();
-  let result: ReturnType<typeof decodeInput>;
+  let result: Awaited<ReturnType<typeof readTextInput>>;
   try {
-    result = decodeInput(source.bytes, encoding, restoring);
+    if (encoding) {
+      const stamp = await stat(source.path).catch(() => null);
+      if (!stamp || stamp.size !== source.size || stamp.mtimeMs !== source.mtimeMs) {
+        if (session[slot] === source) session[slot] = undefined;
+        throw new Error('TXT 文件已更改或无法访问，请重新打开。');
+      }
+    }
+    result = await readTextInput(source.path, encoding, restoring);
   } catch (error) {
-    diagnose({stage: 'import', status: 'decode-error', bytes: source.bytes.length, readMs: source.readMs,
-      decodeMs: performance.now() - started});
+    diagnose({ stage: 'import', status: 'decode-error', bytes: source.size, readMs: source.readMs,
+      decodeMs: performance.now() - started });
     throw error;
   }
+  if (session[slot] !== source) return null;
   if (result.requiresEncoding) {
-    diagnose({ stage: 'import', bytes: source.bytes.length, readMs: source.readMs, decodeMs: performance.now() - started, encoding: 'unknown' });
+    diagnose({ stage: 'import', bytes: source.size, readMs: source.readMs, decodeMs: performance.now() - started, encoding: 'unknown' });
     return { requiresEncoding: true, title: source.title };
   }
-  diagnose({ stage: 'import', bytes: source.bytes.length, readMs: source.readMs, decodeMs: performance.now() - started,
-    encoding: result.encoding, characters: Array.from(result.text).length });
+  diagnose({ stage: 'import', bytes: source.size, readMs: source.readMs, decodeMs: performance.now() - started,
+    encoding: result.encoding, characters: characterCount(result.text) });
   session[slot] = undefined;
   rememberFolder('import', source.path);
   return { path: source.path, title: source.title, ...result };
 }
 
-async function extractWord(session: WindowSession, bytes: Buffer) {
+async function extractWord(session: WindowSession, path: string) {
   if (session.window.isDestroyed()) return null;
-  const worker = new Worker(join(__dirname, 'word-worker.cjs'), { workerData: bytes });
+  const worker = new Worker(join(__dirname, 'word-worker.cjs'), { workerData: path });
   try {
     return await new Promise<string | null>((resolve, reject) => {
       session.cancelWordImport = () => resolve(null);
@@ -197,16 +211,17 @@ async function extractWord(session: WindowSession, bytes: Buffer) {
 }
 
 ipcMain.handle('redaction:open', async (event, mode = 'redact'): ReturnType<RedactionAPI['open']> => {
-  const owner = windowSession(event.sender).window;
+  const session = windowSession(event.sender);
+  const generation = session.rendererGeneration;
+  const owner = session.window;
   const restoring = mode === 'restore';
   const choice = await dialog.showOpenDialog(owner, {
     title: restoring ? '打开 TXT' : '打开文件', defaultPath: preferredDirectory('import'), properties: ['openFile'],
     filters: restoring ? [{ name: '纯文本', extensions: ['txt'] }]
       : [{ name: '文本和 Word 文档', extensions: ['txt', 'docx'] }],
   });
-  if (choice.canceled) return null;
+  if (choice.canceled || owner.isDestroyed() || generation !== session.rendererGeneration) return null;
   const [path] = choice.filePaths;
-  const session = windowSession(event.sender);
   const slot = restoring ? 'restoreInput' : 'importInput';
   session[slot] = undefined;
   const extension = extname(path);
@@ -216,35 +231,47 @@ ipcMain.handle('redaction:open', async (event, mode = 'redact'): ReturnType<Reda
   if (!isWord && suffix !== '.txt') throw new Error(restoring ? '请选择 TXT 文件。' : '请选择 TXT 或 DOCX 文件。');
   const format = isWord ? 'DOCX' : 'TXT';
   const started = performance.now();
-  let bytes, sourcePath;
+  let sourcePath, size, mtimeMs;
   try {
-    [bytes, sourcePath] = await Promise.all([readFile(path), realpath(path)]);
+    sourcePath = await realpath(path);
+    const stamp = await stat(sourcePath);
+    if (!stamp.isFile()) throw new Error();
+    ({ size, mtimeMs } = stamp);
   } catch {
     diagnose({stage: 'import', status: 'read-error', readMs: performance.now() - started});
     throw new Error(`读取 ${format} 文件失败。请检查文件仍可访问，再打开一次。`);
   }
+  if (owner.isDestroyed() || generation !== session.rendererGeneration) return null;
   const title = basename(path, extension);
   const readMs = performance.now() - started;
   if (isWord) {
     const extraction = performance.now();
     try {
-      const text = await extractWord(session, bytes);
+      const text = await extractWord(session, sourcePath);
       if (text === null) return null;
-      diagnose({ stage: 'import', format, bytes: bytes.length, readMs, decodeMs: performance.now() - extraction,
-        characters: Array.from(text).length });
+      if (owner.isDestroyed() || generation !== session.rendererGeneration) return null;
+      diagnose({ stage: 'import', format, bytes: size, readMs, decodeMs: performance.now() - extraction,
+        characters: characterCount(text) });
       rememberFolder('import', sourcePath);
       return { path: sourcePath, title, text, encoding: format };
     } catch (error) {
-      diagnose({ stage: 'import', format, status: 'decode-error', bytes: bytes.length, readMs,
+      diagnose({ stage: 'import', format, status: 'decode-error', bytes: size, readMs,
         decodeMs: performance.now() - extraction });
       throw error;
     }
   }
-  session[slot] = { path: sourcePath, title, bytes, readMs };
+  session[slot] = { path: sourcePath, title, size, mtimeMs, readMs };
   return decodeImport(session, restoring);
 });
 ipcMain.on('redaction:cancel-word-import', event => sessions.get(event.sender.id)?.cancelWordImport?.());
-ipcMain.handle('redaction:decode-gb18030', (event, mode = 'redact') => decodeImport(windowSession(event.sender), mode === 'restore', 'gb18030'));
+ipcMain.on('redaction:clear-import', (event, mode) => {
+  const session = sessions.get(event.sender.id);
+  if (session) session[mode === 'restore' ? 'restoreInput' : 'importInput'] = undefined;
+});
+ipcMain.handle('redaction:decode-gb18030', async (event, mode = 'redact') => {
+  const result = await decodeImport(windowSession(event.sender), mode === 'restore', 'gb18030');
+  return result && 'text' in result ? result : null;
+});
 ipcMain.handle('redaction:preferences', () => preferences.snapshot());
 ipcMain.handle('redaction:change-preferences', (_event, patch: PreferencePatch) => changePreferences(next => {
   if (typeof patch.sidebarCollapsed === 'boolean') next.usage.sidebarCollapsed = patch.sidebarCollapsed;

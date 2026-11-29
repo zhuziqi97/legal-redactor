@@ -1,3 +1,8 @@
+const { open } = require('node:fs/promises') as typeof import('node:fs/promises');
+const { ZipReader, ZipWriter, Uint8ArrayReader, Uint8ArrayWriter } = require('@zip.js/zip.js') as typeof import('@zip.js/zip.js');
+const { FileZipReader } = require('./file-zip-reader.cjs') as typeof import('./file-zip-reader.js');
+const readError = '无法读取 DOCX。请在 Word 或 WPS 中打开文件并重新另存为 DOCX。';
+
 const mammoth = require('mammoth') as typeof import('mammoth');
 const { parseFragment } = require('parse5') as typeof import('parse5');
 
@@ -80,11 +85,37 @@ async function readWordInput(bytes: Buffer) {
       convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
     }));
   } catch {
-    throw new Error('无法读取 DOCX。请在 Word 或 WPS 中打开文件并重新另存为 DOCX。');
+    throw new Error(readError);
   }
   const text = separate(readBlocks(parseFragment(html)));
   if (!text.trim()) throw new Error('DOCX 文件没有可识别的正文。');
   return text;
 }
 
-export = { readWordInput };
+async function wordStructure(path: string) {
+  const file = await open(path, 'r');
+  try {
+    const { size } = await file.stat();
+    const reader = new ZipReader(new FileZipReader(file, size), { useWebWorkers: false });
+    try {
+      const structure = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+      for await (const entry of reader.getEntriesGenerator()) {
+        if (entry.directory || /^word\/media\//iu.test(entry.filename) || !/\.(?:xml|rels)$/iu.test(entry.filename)) continue;
+        const xml = await entry.getData(new Uint8ArrayWriter(), { checkCrc32: true });
+        await structure.add(entry.filename, new Uint8ArrayReader(xml));
+      }
+      return structure.close();
+    } finally {
+      await reader.close();
+    }
+  } finally {
+    await file.close();
+  }
+}
+
+async function readWordFile(path: string) {
+  const structure = await wordStructure(path).catch(() => { throw new Error(readError); });
+  return readWordInput(Buffer.from(structure.buffer, structure.byteOffset, structure.byteLength));
+}
+
+export = { readWordInput, readWordFile };

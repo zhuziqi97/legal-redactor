@@ -361,6 +361,7 @@ dialog::backdrop { top: calc(env(titlebar-area-height, 36px) + 1px); background:
 .import-filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .import-encoding { flex-wrap: wrap; padding: 5px 8px; background: var(--warn-soft); border-radius: 6px; color: var(--warn); font-size: 12px; }
 .import-encoding span { overflow-wrap: anywhere; }
+.import-preview-note { margin: 0; color: var(--muted); font-size: 12px; }
 .import-text-area { position: relative; }
 .import-dialog textarea { display: block; min-height: 180px; padding: 10px 11px; resize: none; }
 .import-dialog textarea[readonly] { background: var(--surface); }

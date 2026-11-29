@@ -104,13 +104,18 @@ function setEditor(element: unknown) {
   editor.value = element instanceof HTMLTextAreaElement ? element : undefined;
 }
 
+function cancelEncoding() {
+  api.clearImport('restore');
+  encodingTitle.value = '';
+}
+
 async function paste(event: ClipboardEvent) {
   const area = editor.value;
   const pasted = event.clipboardData?.getData('text/plain');
   if (!area || !pasted || area.selectionStart !== 0 || area.selectionEnd !== area.value.length) return;
   event.preventDefault();
   source.value = null;
-  encodingTitle.value = '';
+  cancelEncoding();
   text.value = pasted;
   editing.value = false;
   editStart = undefined;
@@ -178,7 +183,7 @@ async function output(kind: 'copy' | 'file') {
       <span>「{{ encodingTitle }}」需要选择编码</span>
       <div class="toolbar">
         <button class="button small" :disabled="busy" @click="openFile(true)">简体中文（GB18030）</button>
-        <button class="button small quiet" :disabled="busy" @click="encodingTitle = ''">取消</button>
+        <button class="button small quiet" :disabled="busy" @click="cancelEncoding">取消</button>
       </div>
     </div>
     <div ref="workbench" class="workbench">

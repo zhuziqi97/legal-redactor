@@ -991,3 +991,65 @@ test('重新加载崩溃的工作区恢复材料并写入诊断，退出保存�
   assert.deepEqual([layout.width, layout.height], [width, height]);
   assert.match(await readFile(join(directory, 'diagnostics.jsonl'), 'utf8'), /"stage":"renderer-exit","window":"workspace"/);
 });
+
+test('导入按路径跳过大 DOCX 图片，可取消后重新打开，伪 TXT 提示纯文本格式', async t => {
+  const {makeDocx} = require('./docx-fixture.cjs');
+  const {app, page, directory} = await open(t);
+  const path = join(directory, '扫描卷宗.docx');
+  await writeFile(path, await makeDocx('<w:p><w:r><w:t>扫描卷宗正文。</w:t></w:r></w:p>', {mediaBytes: 32 * 1024 * 1024}));
+  const choose = file => app.evaluate(({dialog}, path) => {
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [path]});
+  }, file);
+  await choose(path);
+  const cancelled = await page.evaluate(async () => {
+    window.redaction.onWordExtracting(() => window.redaction.cancelWordImport());
+    return window.redaction.open();
+  });
+  assert.equal(cancelled, null);
+
+  // Reload the renderer to remove the event callback before exercising the actual import form.
+  await page.reload();
+  await channel(page, '添加文本材料').first().click();
+  const importer = role(page, '添加文本材料');
+  await channel(importer, '打开文件').click();
+  await importer.getByRole('textbox', {name: '正文预览'}).waitFor();
+  assert.equal(await importer.locator('textarea').inputValue(), '扫描卷宗正文。');
+  const disguised = join(directory, '不是正文.txt');
+  await writeFile(disguised, '%PDF-1.7');
+  await choose(disguised);
+  await channel(importer, '更换文件').click();
+  await importer.getByRole('alert').getByText(/此文件不是纯文本/u).waitFor();
+  assert.equal(await importer.locator('textarea').inputValue(), '扫描卷宗正文。');
+});
+
+test('大 TXT 预览只展示节选，确认添加仍保留完整材料', async t => {
+  const {app, page, directory} = await open(t, {provider: 'cpu'});
+  const original = '甲'.repeat(310000) + '\n正文末尾。';
+  const path = join(directory, '长材料.txt');
+  await writeFile(path, original);
+  await app.evaluate(({dialog}, path) => {
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [path]});
+  }, path);
+  await channel(page, '添加文本材料').first().click();
+  const importer = role(page, '添加文本材料');
+  await channel(importer, '打开文件').click();
+  await importer.getByText(/310,006 字.*节选/u).waitFor();
+  assert.equal((await importer.locator('textarea').inputValue()).length, 20000);
+  await channel(importer, '添加并识别').click();
+  await page.locator('#source-text').getByText('正文末尾。', {exact: true}).waitFor();
+  assert.equal(await page.evaluate(async () => (await window.redaction.engine({op: 'view'})).view.current.text.length), original.length);
+});
+
+test('从桌面打开异常压缩项目会提示重新选择，随后可以继续工作', async t => {
+  const {suspiciousArchive} = require('./project-archive-fixture.cjs');
+  const {app, page, directory} = await open(t, {provider: 'cpu'});
+  const path = join(directory, '异常项目.lrproj');
+  await writeFile(path, await suspiciousArchive('entries'));
+  await app.evaluate(({dialog}, path) => {
+    dialog.showOpenDialog = async () => ({canceled: false, filePaths: [path]});
+  }, path);
+  await channel(page, '打开项目').click();
+  await page.locator('#redact-panel').getByText(/项目文件的压缩结构异常/u).waitFor();
+  await add(page, '重试后可添加材料');
+  await page.locator('#source-text').getByText('备注：材料已核对。').waitFor();
+});

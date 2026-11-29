@@ -13,6 +13,7 @@ const api: RedactionAPI = {
   open: (mode?: 'restore') => ipcRenderer.invoke('redaction:open', mode),
   onWordExtracting: (callback: () => void) => ipcRenderer.on('redaction:word-extracting', () => callback()),
   cancelWordImport: () => ipcRenderer.send('redaction:cancel-word-import'),
+  clearImport: mode => ipcRenderer.send('redaction:clear-import', mode),
   decodeImport: (mode?: 'restore') => ipcRenderer.invoke('redaction:decode-gb18030', mode),
   preferences: () => ipcRenderer.invoke('redaction:preferences'),
   changePreferences: (patch: import('../engine/preferences.js').PreferencePatch) => ipcRenderer.invoke('redaction:change-preferences', patch),

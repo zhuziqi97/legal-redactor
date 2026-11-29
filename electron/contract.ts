@@ -5,7 +5,7 @@ import type { Material, Occurrence, Request, Row, Workspace } from '../engine/wo
 
 export type SourceFile = { path: string; title: string; text: string; encoding: string };
 export type ImportSelection = SourceFile | { requiresEncoding: true; title: string };
-export type ProjectProtection = { salt: Buffer; key: Buffer };
+export type ProjectProtection = { salt: Uint8Array; key: Uint8Array };
 export type ProjectOpening = { view: WorkspaceView } | { locked: true; title: string } | null;
 export type ProjectDestination = { name: string; directory: string };
 export type ProjectSaveResult = { dirty: boolean } | null;
@@ -53,7 +53,8 @@ export type RedactionAPI = {
   open: (mode?: 'restore') => Promise<ImportSelection | null>;
   onWordExtracting: (callback: () => void) => void;
   cancelWordImport: () => void;
-  decodeImport: (mode?: 'restore') => Promise<SourceFile>;
+  clearImport: (mode?: 'restore') => void;
+  decodeImport: (mode?: 'restore') => Promise<SourceFile | null>;
   initialProject: () => Promise<ProjectOpening | { warning: string }>;
   openProject: (password?: string | null) => Promise<ProjectOpening>;
   saveProject: (password?: string | null, destination?: ProjectDestination) => Promise<ProjectSaveResult>;

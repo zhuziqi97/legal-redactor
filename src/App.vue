@@ -176,6 +176,20 @@ const openingImport = ref(false);
 const extractingWord = ref(false);
 const importEncodingTitle = ref('');
 const importError = ref('');
+const importPreview = computed(() => {
+  const text = input.text;
+  if (!input.path || text.length <= 300_000) return null;
+  let count = 0;
+  let end = 0;
+  for (const character of text) {
+    if (++count <= 20_000) end += character.length;
+  }
+  return count > 300_000 ? { count, excerpt: text.slice(0, end) } : null;
+});
+const previewText = computed({
+  get: () => importPreview.value?.excerpt ?? input.text,
+  set: (text: string) => { input.text = text; },
+});
 let pasteDraft = { title: '', text: '' };
 const groupDialog = ref<HTMLDialogElement>();
 const groupDialogKey = ref(0);
@@ -399,14 +413,24 @@ async function readSimplifiedChinese() {
   busy.value = true;
   importError.value = '';
   try {
-    adoptImport(await api.decodeImport());
+    const file = await api.decodeImport();
+    if (file) adoptImport(file);
   } catch (error) {
     importError.value = prettyError(error);
   } finally {
     busy.value = false;
   }
 }
+function clearImport() {
+  api.clearImport();
+  Object.assign(input, { title: '', text: '', path: null });
+  pasteDraft = { title: '', text: '' };
+  importEncodingTitle.value = '';
+  importError.value = '';
+}
+
 function pasteInstead() {
+  api.clearImport();
   if (input.path) Object.assign(input, pasteDraft, { path: null });
   importEncodingTitle.value = '';
   importError.value = '';
@@ -451,8 +475,6 @@ async function addMaterial() {
     adopt(result.view, true);
     mode.value = 'redact';
     importDialog.value?.close();
-    Object.assign(input, { title: '', text: '', path: null });
-    pasteDraft = { title: '', text: '' };
   } catch (error) {
     importError.value = prettyError(error);
     return;
@@ -997,7 +1019,7 @@ function showEvidence(link: Evidence) {
   <ProjectDialogs ref="projectDialogs" :busy="busy" :source-dirty="sourceDirty" :is-import-open="() => !!importDialog?.open"
     @busy="busy = $event" @redact="mode = 'redact'" @adopt="adoptProject" @notice="announce" />
 
-  <dialog ref="importDialog" class="import-dialog" aria-labelledby="import-title" @cancel.prevent="cancelImport">
+  <dialog ref="importDialog" class="import-dialog" aria-labelledby="import-title" @cancel.prevent="cancelImport" @close="clearImport">
     <form class="dialog-form" @submit.prevent="addMaterial">
       <div class="dialog-heading">
         <h2 id="import-title">添加文本材料</h2>
@@ -1022,12 +1044,13 @@ function showEvidence(link: Evidence) {
           </div>
         </div>
         <div class="import-text-area">
-          <textarea id="import-text" ref="inputText" v-model="input.text" :disabled="busy" :readonly="!!input.path"
+          <textarea id="import-text" ref="inputText" v-model="previewText" :disabled="busy" :readonly="!!input.path"
             :aria-label="input.path ? '正文预览' : undefined" placeholder="粘贴或输入文本"></textarea>
           <div v-if="extractingWord" class="import-progress" role="status">
             <span aria-hidden="true"></span>正在提取正文…
           </div>
         </div>
+        <p v-if="importPreview" class="import-preview-note">正文共 {{ importPreview.count.toLocaleString('zh-CN') }} 字，当前显示开头节选。</p>
         <p v-if="importError" class="form-error" role="alert">{{ importError }}</p>
       </div>
       <label class="import-name">材料名称<input v-model="input.title" :disabled="busy" placeholder="留空自动命名"></label>

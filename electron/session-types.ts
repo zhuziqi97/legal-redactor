@@ -19,7 +19,7 @@ type Pending = {
   started: number;
 };
 
-type TextImport = { path: string; title: string; bytes: Uint8Array; readMs: number };
+type TextImport = { path: string; title: string; size: number; mtimeMs: number; readMs: number };
 
 export type Session = {
   state: Workspace;
