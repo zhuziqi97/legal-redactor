@@ -907,8 +907,11 @@ test('各类 Windows 模态框的遮罩避开顶栏，仍拦截窗口内容点�
   const project = await open(t);
   const settings = await settingsWindow(project, 'habits');
   for (const page of [project.page, settings]) {
+    await page.locator('.title-bar').waitFor();
     const dialogs = await page.evaluate(() => {
       const header = document.querySelector('.title-bar');
+      const overlay = navigator.windowControlsOverlay;
+      const nativeHeight = overlay?.visible ? overlay.getTitlebarAreaRect().height : null;
       const probe = document.createElement('button');
       probe.style.cssText = 'position:fixed;left:2px;top:55px;z-index:10000';
       document.body.append(probe);
@@ -925,9 +928,10 @@ test('各类 Windows 模态框的遮罩避开顶栏，仍拦截窗口内容点�
         return observed;
       });
       probe.remove();
-      return { baseline, results };
+      return { baseline, nativeHeight, results };
     });
     assert.ok(dialogs.baseline);
+    assert.equal(dialogs.nativeHeight, 36);
     assert.ok(dialogs.results.length >= 2);
     for (const dialog of dialogs.results) {
       assert.equal(dialog.top, dialog.height);
@@ -950,11 +954,31 @@ test('设置窗未修改直接关闭，且两个窗口均拦截意外导航和�
     assert.equal(await page.evaluate(() => location.href), url);
   }
   const window = await project.app.browserWindow(settings);
-  await Promise.all([settings.waitForEvent('close'), window.evaluate(window => window.close())]);
+  const [, prompts] = await Promise.all([settings.waitForEvent('close'), window.evaluate(window => {
+    const contents = window.webContents;
+    const send = contents.send;
+    let prompts = 0;
+    contents.send = function (channel, ...args) {
+      if (channel === 'redaction:confirm-close') prompts++;
+      return send.call(this, channel, ...args);
+    };
+    window.close();
+    return prompts;
+  })]);
+  assert.equal(prompts, 0);
 });
 
 test('重新加载崩溃的工作区恢复材料并写入诊断，退出保存最后一次窗口尺寸', async t => {
-  const {app, page, directory, settings} = await open(t, {provider: 'cpu'});
+  const project = await open(t, {provider: 'cpu'});
+  const {app, page, directory, settings} = project;
+  await settingsWindow(project, 'habits');
+  await app.evaluate(async ({BrowserWindow, dialog}) => {
+    dialog.showMessageBox = async () => ({response: 1});
+    const window = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('settings=1'));
+    const closed = new Promise(resolve => window.once('closed', resolve));
+    window.webContents.forcefullyCrashRenderer();
+    await closed;
+  });
   await add(page, '用于恢复的材料');
   await output(page).getByText(/【电话/u).first().waitFor();
   await app.evaluate(async ({BrowserWindow, dialog}) => {
@@ -989,7 +1013,9 @@ test('重新加载崩溃的工作区恢复材料并写入诊断，退出保存�
   await closed;
   const layout = JSON.parse(await readFile(settings, 'utf8')).usage.window;
   assert.deepEqual([layout.width, layout.height], [width, height]);
-  assert.match(await readFile(join(directory, 'diagnostics.jsonl'), 'utf8'), /"stage":"renderer-exit","window":"workspace"/);
+  const diagnostics = await readFile(join(directory, 'diagnostics.jsonl'), 'utf8');
+  assert.match(diagnostics, /"stage":"renderer-exit","window":"workspace"/);
+  assert.match(diagnostics, /"stage":"renderer-exit","window":"settings"/);
 });
 
 test('导入按路径跳过大 DOCX 图片，可取消后重新打开，伪 TXT 提示纯文本格式', async t => {
