@@ -43,6 +43,8 @@ npm start
 
 运行 `npm test` 执行测试。
 
+Qwen 预览分支提供[离线规则源码和构建说明](qwen-rules/README.md)。
+
 ## 反馈与贡献
 
 欢迎在 [GitHub Issues](https://github.com/zhuziqi97/legal-redactor/issues) 反馈问题和提出建议，也欢迎提交 Pull Request。
