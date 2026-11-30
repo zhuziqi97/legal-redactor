@@ -1,4 +1,5 @@
 import type { WorkspaceJob, WorkspaceWorkerMessage } from './contract.js';
+const { rulePlan } = require('./rule-worker.cjs') as typeof import('./rule-worker.js');
 type Prediction = import('../engine/model.js').Prediction;
 
 type Job = WorkspaceJob & {id: number};
@@ -12,7 +13,7 @@ let prediction: {id: number; resolve: (result: Prediction[][]) => void; reject: 
 async function dispatch(job: Job) {
   const [{runWorkspace, materialView, analyzeMaterial}, {scanCandidates}] = await modules;
   if ('material' in job) return {current: materialView(job.material)};
-  const {id, state, request, provider, rulesOnly} = job;
+  const {id, state, request, provider, rulesOnly, ruleExecutable} = job;
   if (request.op !== 'scan' && request.op !== 'reviseMaterial') return runWorkspace(state, request);
   const send = (message: WorkspaceWorkerMessage) => port.postMessage(message);
   const phase = (text: string) => send({id, phase: text});
@@ -27,7 +28,7 @@ async function dispatch(job: Job) {
 
   async function predict(texts: string[], labels: string[]) {
     const key = JSON.stringify([labels, texts]);
-    const previous = prior?.provider === provider ? prior.batches.get(key) : undefined;
+    const previous = current.get(key) ?? (prior?.provider === provider ? prior.batches.get(key) : undefined);
     if (previous) {
       reused += texts.length;
       current.set(key, previous);
@@ -45,13 +46,17 @@ async function dispatch(job: Job) {
   }
 
   phase('正在分析');
-  await analyzeMaterial(state, request, rulesOnly ? undefined : async (text, free, known) => {
+  const planner = ruleExecutable ? rulePlan(ruleExecutable, async (texts, labels) => {
+    phase('正在分析原文');
+    return predict(texts, labels);
+  }) : undefined;
+  await analyzeMaterial(state, request, rulesOnly || planner ? undefined : async (text, free, known) => {
     const hits = await scanCandidates(text, free, known, predict, (done, total) => {
       phase(`已分析 ${done} / ${total} 段`);
     });
     phase('正在更新映射');
     return hits;
-  });
+  }, undefined, planner);
   cache.set(request.materialId, {provider, batches: current});
   send({id, diagnostic: {stage: 'analysis', revision: request.revision, native: !rulesOnly, preferredEP: rulesOnly ? '' : provider,
     reused, evaluated, modelMs, totalMs: performance.now() - started}});

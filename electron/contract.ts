@@ -75,7 +75,7 @@ export type RedactionAPI = {
 };
 
 export type WorkspaceJob = {material: Material}
-  | {state: Workspace; request: Request; provider: string; rulesOnly: boolean};
+  | {state: Workspace; request: Request; provider: string; rulesOnly: boolean; ruleExecutable?: string};
 export type WorkspaceResult = WorkspaceWorkerReply | EngineReplies['open'] | {state: Workspace};
 export type WorkspaceWorkerMessage = {id: number} & (
   {inference: {texts: string[]; labels: string[]}} | {diagnostic: Record<string, unknown>} |

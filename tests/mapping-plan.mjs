@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {hit} from '../build/engine/fields.js';
-import {runWorkspace} from '../build/engine/workspace.js';
+import {analyzeMaterial, runWorkspace} from '../build/engine/workspace.js';
 import {restoreText} from '../build/engine/restore.js';
 import fixture from './mapping-fixture.cjs';
 
@@ -22,6 +22,33 @@ function workspace(initial) {
   const edit = (source, code, resolution) => ({mode:'editMapping', groupId:source.id, code, resolution});
   return {run, add, preview, apply, search, edit};
 }
+
+test('外部识别计划按身份延续同名人员，未知归属单独遮盖', async () => {
+  let state = {materials: [], groups: {}, activeId: null, undo: null, revision: 0};
+  const plan = (identities) => async (text, registry) => {
+    const objects = {};
+    const rows = identities.map((identity, index) => {
+      const start = index * 3;
+      const object = String(index + 1);
+      const previous = Object.values(registry).find(row => identity && row.identity === identity);
+      const replacement = previous?.replacement ?? `【张某${identity === 'a' ? 1 : identity === 'b' ? 2 : 3}】`;
+      objects[object] = {kind:'person', value:'张甲', identity, replacement, scope:identity ? null : 'unconfirmed'};
+      return {start, end:start + 2, original:text.slice(start, start + 2), type:'person',
+        reason:identity ? 'Qwen-ONNX' : '同名归属待核', action:'replace', object, replacement, name:'张甲'};
+    });
+    return {plan:[rows, objects, []], values:[]};
+  };
+  for (const [index, identities] of [['a', 'b'], ['b', 'a', null]].entries()) {
+    const text = identities.map(() => '张甲').join('，');
+    ({state} = await runWorkspace(state, {op:'add', title:'合成材料', text}));
+    await analyzeMaterial(state, {op:'scan', materialId:String(index + 1)}, undefined, undefined, plan(identities));
+  }
+  const [first, second] = state.materials.map(doc => doc.decisions);
+  assert.notEqual(first[0].group, first[1].group);
+  assert.deepEqual(second.slice(0, 2).map(row => row.group), first.map(row => row.group).reverse());
+  assert.ok(!first.some(row => row.group === second[2].group));
+  assert.equal(second[2].match, undefined);
+});
 
 test('给已有别称补绑位置时，预览和确认都复用别称代号', async () => {
   const w = workspace();

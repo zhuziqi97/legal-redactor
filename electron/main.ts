@@ -34,9 +34,14 @@ const mac = process.platform === 'darwin';
 const titleBar: Electron.BrowserWindowConstructorOptions = mac
   ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 13, y: 11 } }
   : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#f5f7fb', symbolColor: '#414b5c', height: 36 } };
-const bundledModel = join(process.resourcesPath, 'otter');
+const bundledQwen = join(process.resourcesPath, 'qwen');
+const bundledModel = existsSync(join(bundledQwen, 'model.json')) ? bundledQwen : join(process.resourcesPath, 'otter');
 const nativeModel = app.isPackaged ? bundledModel : process.env.REDACTOR_ONNX_DIR;
-const userData = process.env.REDACTOR_USER_DATA;
+const ruleExecutable = app.isPackaged
+  ? join(process.resourcesPath, 'qwen-rules', process.platform === 'win32' ? 'qwen-rules.exe' : 'qwen-rules')
+  : process.env.REDACTOR_QWEN_RULES;
+const userData = process.env.REDACTOR_USER_DATA ?? (app.isPackaged && bundledModel === bundledQwen
+  ? join(app.getPath('appData'), 'LegalRedactor-preview') : undefined);
 if (userData) {
   mkdirSync(userData, { recursive: true });
   app.setPath('userData', resolve(userData));
@@ -138,7 +143,7 @@ const diagnose = diagnostics.record;
 const timeoutOverride = !app.isPackaged ? Number(process.env.REDACTOR_INFERENCE_TIMEOUT_MS) : 0;
 const { analyze, cancelAnalysis, runEngine, stopWorker, inferenceStatus, selectedDevice, deviceChanged, detectEnvironment, releaseInference } =
   createAnalysis({
-    nativeModel, rulesOnly, preference: () => preferences.value.inference, diagnose,
+    nativeModel, ruleExecutable, rulesOnly, preference: () => preferences.value.inference, diagnose,
     statusChanged: status => broadcast('redaction:inference-status', status),
     idleReleaseMs: (!app.isPackaged && Number(process.env.REDACTOR_INFERENCE_IDLE_MS)) || 300_000,
     inferenceTimeouts: timeoutOverride > 0

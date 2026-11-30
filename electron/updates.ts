@@ -3,7 +3,7 @@ const homepage = 'https://github.com/zhuziqi97/legal-redactor';
 const endpoint = 'https://api.github.com/repos/zhuziqi97/legal-redactor/releases/latest';
 
 function versionParts(version: string) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)$/u.exec(version);
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/u.exec(version);
   return match?.slice(1).map(Number);
 }
 
@@ -19,7 +19,8 @@ function describeRelease(release: { tag_name?: string; assets?: { name: string; 
   const latest = versionParts(tag);
   const installed = versionParts(current);
   if (!latest || !installed) throw new Error('无效的发行版本');
-  if (!newer(latest, installed)) return { status: { kind: 'current' } as UpdateStatus };
+  const finishesPreview = current.includes('-') && !tag.includes('-') && latest.every((part, index) => part === installed[index]);
+  if (!newer(latest, installed) && !finishesPreview) return { status: { kind: 'current' } as UpdateStatus };
   const target = platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : platform;
   const suffix = target === 'linux' ? 'tar.gz' : 'zip';
   const name = `LegalRedactor-${version}-${target}-${arch}.${suffix}`;

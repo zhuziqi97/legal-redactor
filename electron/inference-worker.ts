@@ -2,7 +2,7 @@ type InferenceDevice = import('../engine/inference-devices.js').InferenceDevice;
 
 type InferenceRequest = { id: number; op: 'discover' } | {
   id: number; op: 'prepare' | 'predict'; directory: string; device: InferenceDevice;
-  cpuThreads?: number; texts?: string[]; labels?: string[];
+  cpuThreads?: number; texts?: string[]; labels?: string[]; qwen?: boolean;
 };
 
 type Session = {
@@ -28,8 +28,10 @@ async function ensureSession(request: Exclude<InferenceRequest, {op: 'discover'}
   const start = performance.now();
   loaded = undefined;
   await existing?.model.release();
-  const { NativeOtter } = require('./otter.cjs') as typeof import('./otter.js');
-  loaded = {directory, device: device.id, cpuThreads, model: await NativeOtter.load(directory, device, cpuThreads)};
+  const engine = request.qwen
+    ? (require('./qwen.cjs') as typeof import('./qwen.js')).NativeQwen
+    : (require('./otter.cjs') as typeof import('./otter.js')).NativeOtter;
+  loaded = {directory, device: device.id, cpuThreads, model: await engine.load(directory, device, cpuThreads)};
   return {reusedSession: false, loadMs: performance.now() - start};
 }
 
