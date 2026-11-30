@@ -8,6 +8,7 @@ const {makeDocx} = require('../tests/docx-fixture.cjs');
 async function main(executable, version) {
   const profile = await mkdtemp(join(tmpdir(), 'legal-redactor-release-'));
   const env = {...process.env, REDACTOR_USER_DATA:profile};
+  const backend = process.env.REDACTOR_RELEASE_CHECK_DEVICE || 'cpu';
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.REDACTOR_RULES_ONLY;
   delete env.REDACTOR_ONNX_DIR;
@@ -15,7 +16,7 @@ async function main(executable, version) {
   try {
     await mkdir(join(profile, 'preferences'));
     await writeFile(join(profile, 'preferences', 'settings.json'), JSON.stringify({
-      inference: {provider:'cpu'}, updates: {automatic:false},
+      inference: {provider:backend}, updates: {automatic:false},
     }));
     desktop = await _electron.launch({
       executablePath:resolve(executable), env, timeout:60000,
@@ -93,8 +94,9 @@ async function main(executable, version) {
     assert.equal(output, await page.locator('#output-text').textContent());
     const diagnostics = (await readFile(join(profile, 'diagnostics.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
     assert.ok(diagnostics.some(row => row.stage === 'analysis' && row.native && row.evaluated > 0));
+    assert.ok(diagnostics.some(row => row.stage === 'analysis-view' && row.provider === backend && !row.usedFallback));
     assert.deepEqual(pageErrors, []);
-    console.log(`LegalRedactor ${version} · ${process.platform} ${process.arch} · backend bundle, DOCX import, CPU inference and TXT export passed.`);
+    console.log(`LegalRedactor ${version} · ${process.platform} ${process.arch} · backend bundle, DOCX import, ${backend} inference and TXT export passed.`);
   } catch (error) {
     const page = desktop?.windows()[0];
     if (page) console.error(await page.locator('#redact-panel').getByRole('status').allTextContents().catch(() => []));
