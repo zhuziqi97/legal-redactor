@@ -12,7 +12,7 @@ const { cpuThreadCount, batchShape } = require('../build/otter.cjs');
 
 async function profile(t) {
   const directory = await mkdtemp(join(tmpdir(), 'redactor-preferences-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 4 }));
   return { directory, file: join(directory, 'preferences', 'settings.json') };
 }
 
