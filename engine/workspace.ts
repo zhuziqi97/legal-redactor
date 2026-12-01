@@ -6,7 +6,7 @@ import { buildPlan, completeNumber, labels, normalized, reviewDecisions, sourceV
 import { amend, checkedOutput, displayCode, requireDecisions, viewMaterial } from './review.js';
 import { project, projectRelation, revisionBlocks, revisionRanges } from './revision.js';
 import { bisect, indexOf, keyOf, length, rule, slice, trim } from './text.js';
-import { adjustmentImpact, sourceImpacts } from './workspace-impact.js';
+import { adjustmentImpact, compactAdjustment, sourceImpacts } from './workspace-impact.js';
 import { occurrence, workspaceView } from './workspace-view.js';
 import type {
   Change, CodeOccupant, Group, Issue, Material, MergeOption, MergeReason, Occurrence, Position, PreviousReview, Request, Row,
@@ -747,12 +747,14 @@ function mappingEditConflict(state: Workspace, group: Group, positions: Position
   }
   const overlaps = others.filter(target => touched.has(target.id));
   if (overlaps.length) return {reason: 'range', targets: overlaps};
-  const matches = others.filter(target => [...(originals.get(target.id) ?? [])].some(value => values.has(value)));
+  const matches = others.filter(target => values.has(target.primary)
+    || [...(originals.get(target.id) ?? [])].some(value => values.has(value)));
   return {reason: matches.length ? 'value' : null, targets: matches};
 }
 
 function editMapping(state: Workspace, group: Group, change: Change, used: Set<string>, checkMove: ReturnType<typeof transferCheck>) {
   const positions = change.positions ?? [];
+  const additions = change.addPositions ?? [];
   const rebind = change.rebindPositions ?? [];
   const code = displayCode(change.code!);
   const sourceRows = [...members(state, group.id)];
@@ -760,10 +762,20 @@ function editMapping(state: Workspace, group: Group, change: Change, used: Set<s
   const positionKey = (position: Position) => keyOf(position.materialId, position.itemId);
   const originals = positions.map(position => sourceIds.get(positionKey(position)));
   if (originals.some(row => !row)) throw new Error('要修改的位置已变更，请重新选择。');
-  const conflicts = mappingEditConflict(state, group, positions, code);
+  const transfers: Transfer[] = [];
+  for (const position of additions) {
+    const doc = lookupMaterial(state, position.materialId);
+    const rows = requireDecisions(doc);
+    const exactReview = rows.find(row => row.id === position.itemId && row.action === 'review'
+      && row.start === position.start && row.end === position.end);
+    const conflict = rows.find(row => row !== exactReview && overlap(row, position));
+    if (conflict) return {issue: {message: '这处文字已有标注，请重新选择。', positions: [occurrence(doc, conflict)]}};
+    if (position.itemId != null && !exactReview) throw new Error('要纳入的位置已变更，请重新选择。');
+    transfers.push([doc, position]);
+  }
+  const conflicts = mappingEditConflict(state, group, [...positions, ...additions], code);
   if ('issue' in conflicts) return conflicts;
   const {reason, targets, occupants} = conflicts;
-  const selectedPositions = positions.length ? positions : rebind;
   if (rebind.some(position => !sourceIds.has(positionKey(position)))) throw new Error('要改绑的位置已变更，请重新选择。');
   const options: MergeOption[] = [];
   let codeChoices = false;
@@ -774,8 +786,8 @@ function editMapping(state: Workspace, group: Group, change: Change, used: Set<s
   const wholeRows = [...proposed, ...sourceRows.filter(([doc, row]) => !modified.has(keyOf(doc.id, row.id)))];
   for (const target of targets) {
     if (reason === 'code' && target.code !== code) continue;
-    const whole = !checkMove(target, wholeRows);
-    const selected = !!selectedPositions.length && !checkMove(target, selectedRows);
+    const whole = !checkMove(target, [...wholeRows, ...transfers]);
+    const selected = !!(selectedRows.length || transfers.length) && !checkMove(target, [...selectedRows, ...transfers]);
     if (reason === 'code' && !positions.length) codeChoices ||= whole || sourceRows.some(row => !checkMove(target, [row]));
     options.push({groupId: target.id, whole, selected});
   }
@@ -796,11 +808,13 @@ function editMapping(state: Workspace, group: Group, change: Change, used: Set<s
   }
   let editedPrimary: string | undefined;
   let focus = null;
-  if (positions.length) {
-    const resolved = resolveCoverage(state, positions, group.type);
+  if (positions.length || additions.length) {
+    const resolved = resolveCoverage(state, [...positions, ...additions], group.type);
     if ('issue' in resolved) return resolved;
+    const edited = resolved.slice(0, positions.length);
+    const added = resolved.slice(positions.length);
     const retainedCodes = new Set<string>();
-    for (const [index, [, row]] of resolved.entries()) {
+    for (const [index, [, row]] of edited.entries()) {
       const original = originals[index]!;
       if (original.original === group.primary && editedPrimary == null) editedPrimary = row.original;
       if (destination === group) {
@@ -811,10 +825,17 @@ function editMapping(state: Workspace, group: Group, change: Change, used: Set<s
       }
     }
     const issue = destination === group ? literalIssue(state, retainedCodes)
-      : moveMembers(state, resolved, destination, used, {targetCodes:change.targetCodes ?? {}});
+      : moveMembers(state, edited, destination, used, {targetCodes:change.targetCodes ?? {}});
     if (issue) return issue;
-    const [doc, row] = resolved.at(-1)!;
-    focus = occurrence(doc, row);
+    if (added.length) {
+      const primary = editedPrimary && ![...members(state, group.id)].some(([, row]) => row.original === group.primary)
+        ? editedPrimary : group.primary;
+      const target = destination === group && primary !== group.primary ? {...group, primary} : destination;
+      const issue = checkMove(target, transfers) ??
+        moveMembers(state, added, destination, used, {targetCodes:change.targetCodes ?? {}});
+      if (issue) return issue;
+    }
+    focus = occurrence(...(edited.at(-1) ?? added.at(-1)!));
   }
   if (destination !== group) {
     const checked = new Set(rebind.map(positionKey));
@@ -966,9 +987,13 @@ function removeMaterial(state: Workspace, doc: Material) {
   if (state.activeId === doc.id) state.activeId = state.materials[Math.min(index, state.materials.length - 1)]?.id ?? null;
 }
 
-function previewAdjustment(state: Workspace, change: Change, newId: NewId) {
-  const trial = {...state, groups: structuredClone(state.groups),
+function reviewTrial(state: Workspace): Workspace {
+  return {...state, groups: structuredClone(state.groups),
     materials: state.materials.map(doc => ({...doc, decisions: structuredClone(doc.decisions)}))};
+}
+
+function previewAdjustment(state: Workspace, change: Change, newId: NewId) {
+  const trial = reviewTrial(state);
   const result = applyReview(trial, change, newId, true);
   if ('issue' in result) return result;
   const proposedMaterials = new Map(trial.materials.map(doc => [doc.id, doc]));
@@ -981,8 +1006,9 @@ function previewAdjustment(state: Workspace, change: Change, newId: NewId) {
   });
   const id = result.groupId || result.focus?.group;
   const group = id ? trial.groups[id] : undefined;
+  const sources = sourceImpacts(state, trial, group?.id);
   return {preview: {revision: state.revision, code: result.code ?? group?.code ?? '', materials, primary: group?.primary ?? '',
-    sources: sourceImpacts(state, trial, group?.id)}};
+    sources, compact: compactAdjustment(state, change, sources, materials)}};
 }
 
 export type WorkspaceView = ReturnType<typeof workspaceView>;
@@ -1061,13 +1087,14 @@ export async function runWorkspace(state: Workspace, request: Request, scan?: Sc
     if (revision != null && revision !== state.revision) {
       return {issue: {message: '材料已更新，请查看最新的影响预览。', stalePreview: true}};
     }
-    const before = {groups: structuredClone(state.groups),
-      rows: Object.fromEntries(state.materials.map(doc => [doc.id, structuredClone(doc.decisions)]))};
-    const change = applyReview(state, request.change, newId, revision != null);
+    const trial = reviewTrial(state);
+    const change = applyReview(trial, request.change, newId, revision != null);
     if ('issue' in change) return change;
     result = change;
     if (result.changed) {
-      state.undo = before;
+      state.undo = {groups: state.groups, rows: Object.fromEntries(state.materials.map(doc => [doc.id, doc.decisions]))};
+      state.groups = trial.groups;
+      state.materials = trial.materials;
       state.revision++;
     }
   } else if (op === 'undo') {

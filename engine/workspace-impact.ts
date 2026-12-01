@@ -1,6 +1,24 @@
 import type { MaterialItem, viewMaterial } from './review.js';
 import { keyOf, lineNumber, slice, type Span } from './text.js';
-import type { Material, Row, Workspace } from './workspace-types.js';
+import type { Change, Material, Row, Workspace } from './workspace-types.js';
+
+export function compactAdjustment(state: Workspace, change: Change, sources: ReturnType<typeof sourceImpacts>,
+  materials: ReturnType<typeof adjustmentImpact>[]) {
+  if (sources.some(source => source.nextPrimary !== undefined)) return false;
+  const changes = materials.reduce((count, material) => count + material.changes.length, 0);
+  if (change.mode === 'keep') return change.positions?.length === 1 && changes <= 1;
+  if (change.mode !== 'editMapping' || change.resolution || change.addPositions?.length || change.rebindPositions?.length) return false;
+  const positions = change.positions ?? [];
+  if (!positions.length) return true;
+  if (positions.length !== 1 || changes > 1) return false;
+  const [range] = positions;
+  const group = state.groups[change.groupId!];
+  const doc = state.materials.find(item => item.id === range.materialId);
+  return !!group && !!doc && !doc.decisions?.some(row =>
+    row.id !== range.itemId && row.start < range.end && range.start < row.end)
+    && (change.code === group.code || `【${change.code}】` === group.code
+      || state.materials.reduce((count, item) => count + (item.decisions?.filter(row => row.group === group.id).length ?? 0), 0) === 1);
+}
 
 const maskedRanges = (rows: Row[]): Span[] => rows.filter(row => row.action !== 'keep').map(row => [row.start, row.end]);
 

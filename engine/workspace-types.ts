@@ -38,6 +38,7 @@ export type Issue = {
 export type Change = {
   mode: 'editMapping' | 'rename' | 'primary' | 'merge' | 'delete' | 'create' | 'bind' | 'range' | 'keep' | 'review';
   groupId?: string; type?: string; code?: string; positions?: Position[]; rebindPositions?: Position[];
+  addPositions?: Position[];
   resolution?: {mode: MergeMode; targetId?: string}; targetId?: string; term?: {original: string};
   alias?: AliasTarget;
   targetCodes?: Record<string, string>;

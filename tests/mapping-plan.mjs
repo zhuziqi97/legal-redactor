@@ -96,6 +96,67 @@ test('单处范围修正保留实际代号，改代号单独预览主码和派�
   assert.deepEqual((await w.preview(remove)).preview.sources[0].terms, ['小宁。']);
 });
 
+test('原词范围、代号和新增位置一起预览、提交和撤销', async () => {
+  const w = workspace();
+  await w.add('原记录：子申博元到场。');
+  await w.apply({mode:'create', type:'person', positions:await w.search('子申博元'), code:'人员4'});
+  const before = await w.add('补录：申博元领取材料。申博元签收。', '补录');
+  const group = before.groups.find(row => row.code === '【人员4】');
+  const [old] = group.occurrences;
+  const [added, pending] = (await w.search('申博元')).filter(row => row.materialId === '2');
+  await w.apply({mode:'review', positions:[pending]});
+  const current = (await w.run({op:'view'})).view;
+  const change = {mode:'editMapping', groupId:group.id, code:'申某1',
+    positions:[{...old, start:old.start + 1}], addPositions:[added, (await w.search('申博元')).find(row =>
+      row.materialId === '2' && row.start === pending.start)]};
+  const expected = await w.preview(change);
+  assert.deepEqual(expected.preview.materials.map(doc => doc.changes.length), [1, 2]);
+  assert.equal(expected.preview.compact, false);
+  const {view} = await w.apply(change, expected);
+  assert.equal(view.revision, current.revision + 1);
+  assert.equal(view.groups[0].primary, '申博元');
+  assert.deepEqual(view.groups[0].occurrences.map(row => row.replacement), Array(3).fill('【申某1】'));
+  const {view: restored} = await w.run({op:'undo'});
+  assert.deepEqual(restored.groups, current.groups);
+  assert.deepEqual(restored.pending, current.pending);
+});
+
+test('纳入位置不能覆盖已有标注，失败提交也不改变输入快照', async () => {
+  const w = workspace();
+  const {groups} = await w.add('姓名：张甲\n备注：张甲已签到');
+  const [group] = groups;
+  const [old] = group.occurrences;
+  const bad = {mode:'editMapping', groupId:group.id, code:'新代号', addPositions:[old]};
+  assert.match((await w.preview(bad)).issue.message, /已有标注/);
+  const {state} = await runWorkspace({materials: [], groups: {}, activeId: null, undo: null, revision: 0},
+    {op:'add', text:'备注：张甲张甲到场。', title:'备注'});
+  await runWorkspace(state, {op:'scan', materialId:'1'});
+  const [first, second] = await runWorkspace(state, {op:'search', text:'张甲'});
+  const {view} = await runWorkspace(state, {op:'apply', change:{mode:'create', type:'person', code:'人员4', positions:[first]}});
+  const snapshot = structuredClone(state);
+  const groupId = view.groups[0].id;
+  const rejected = await runWorkspace(state, {op:'apply', change:{mode:'editMapping', groupId, code:'新代号',
+    addPositions:[second, second]}});
+  assert.match(rejected.issue.message, /范围重叠/);
+  assert.deepEqual(state, snapshot);
+});
+
+test('纳入未标注的号码也校验相同完整值', async () => {
+  const initial = {materials: [], groups: {}, activeId: null, undo: null, revision: 0};
+  await runWorkspace(initial, {op:'add', text:'联系电话：13800138000。', title:'记录'});
+  await runWorkspace(initial, {op:'scan', materialId:'1'});
+  const id = Object.keys(initial.groups)[0];
+  await runWorkspace(initial, {op:'add', text:'联系电话：13900139000。', title:'漏标的补录'});
+  initial.materials[1].decisions = [];
+  const [added] = await runWorkspace(initial, {op:'search', text:'13900139000'});
+  const change = {mode:'editMapping', groupId:id, code:'更改代号', addPositions:[added]};
+  const snapshot = structuredClone(initial);
+  for (const request of [{op:'previewAdjustment', change}, {op:'apply', change}]) {
+    assert.match((await runWorkspace(initial, request)).issue.message, /实际相同的完整值/);
+    assert.deepEqual(initial, snapshot);
+  }
+});
+
 test('同址不同写法可确认合并、保留目标代号并整批撤销', async () => {
   const w = workspace();
   await w.add('住址：北京市东城区和平路12号。', '询问笔录');
