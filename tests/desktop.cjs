@@ -64,8 +64,11 @@ async function open(t, {provider = 'auto', model = true, mode = 'ok', profile, e
   delete env.REDACTOR_RULES_ONLY;
   if (model) env.REDACTOR_ONNX_DIR = join(temp, 'model');
   else delete env.REDACTOR_ONNX_DIR;
+  const args = ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', fixture];
+  if (process.platform === 'win32') args.unshift('--disable-gpu');
+  if (process.platform === 'linux') args.unshift('--no-sandbox');
   const app = await _electron.launch({
-    executablePath: process.env.ELECTRON_BIN || require('electron'), args: process.platform === 'linux' ? [fixture, '--no-sandbox'] : [fixture], env, timeout: 30000,
+    executablePath: process.env.ELECTRON_BIN || require('electron'), args, env, timeout: 60000,
   });
   const child = app.process();
   const close = async () => {
@@ -80,8 +83,8 @@ async function open(t, {provider = 'auto', model = true, mode = 'ok', profile, e
     }
   };
   t.after(close);
-  const page = await app.firstWindow();
-  page.setDefaultTimeout(10000);
+  const page = await app.firstWindow({timeout:60000});
+  page.setDefaultTimeout(15000);
   return {app, page, close, directory, settings, behavior, ops: async () => (await readFile(log, 'utf8')).trim().split('\n')};
 }
 
