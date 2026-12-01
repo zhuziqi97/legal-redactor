@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {once} = require('node:events');
 const {cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile, appendFile} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const {join, resolve} = require('node:path');
@@ -66,7 +67,18 @@ async function open(t, {provider = 'auto', model = true, mode = 'ok', profile, e
   const app = await _electron.launch({
     executablePath: process.env.ELECTRON_BIN || require('electron'), args: process.platform === 'linux' ? [fixture, '--no-sandbox'] : [fixture], env, timeout: 30000,
   });
-  const close = () => app.evaluate(({app}) => app.exit(0)).catch(() => {});
+  const child = app.process();
+  const close = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    const deadline = setTimeout(() => child.kill(), 5000);
+    void app.evaluate(({app}) => { setImmediate(() => app.exit(0)); }).catch(() => {});
+    try {
+      await exited;
+    } finally {
+      clearTimeout(deadline);
+    }
+  };
   t.after(close);
   const page = await app.firstWindow();
   page.setDefaultTimeout(10000);
@@ -417,10 +429,11 @@ test('手动选择 CPU 时可加减与输入线程数，重启保留且应用后
 
 async function renameMapping(page, previous, next) {
   const mapping = page.locator('.mapping').filter({has: channel(page, `张甲 → 【${previous}】`)});
-  await channel(mapping, '修改代号').click();
-  const adjustment = page.getByRole('region', {name: '调整清单'});
+  await channel(mapping, '编辑').click();
+  const adjustment = page.getByRole('region', {name: '编辑映射'});
   await adjustment.getByLabel('代号').fill(next);
-  await channel(adjustment, '确认改代号').click();
+  assert.equal(await adjustment.getByText('影响预览').count(), 0);
+  await channel(adjustment, '保存').click();
   await output(page).getByText(`【${next}】`, {exact: true}).waitFor();
 }
 
@@ -529,15 +542,14 @@ test('搜索派生代号找到跨类别目标，预览三处后合并并撤销',
     ['柳明传 → 【柳某乙】 1 处', '柳明川 → 【柳某甲】 99 处']);
   await search.fill('L机构');
   await dialog.getByText('没有匹配的映射').waitFor();
-  assert.equal(await channel(dialog, '查看合并').isDisabled(), true);
+  assert.equal(await channel(dialog, '确认合并').isDisabled(), true);
   await search.fill('柳某甲-曾用名1');
   const target = channel(dialog, '柳明川 → 【柳某甲】 99 处');
   await target.waitFor();
   await search.press('ArrowDown');
   await page.keyboard.press('Enter');
   assert.equal(await target.getAttribute('aria-pressed'), 'true');
-  await channel(dialog, '查看合并').click();
-  const preview = page.getByRole('region', {name:'调整清单'});
+  const preview = dialog.getByRole('region', {name:'合并映射'});
   await preview.getByLabel('柳明川的代号').selectOption('【柳某甲】');
   await preview.getByText('迁入 3 处 → 【柳某甲】', {exact:true}).waitFor();
   assert.equal(await preview.locator('.impact-entry').count(), 3);
@@ -545,8 +557,11 @@ test('搜索派生代号找到跨类别目标，预览三处后合并并撤销',
   await channel(preview, '第 1 行 · 定位原文').click();
   await page.locator('#source-text mark[data-item="101"]').waitFor();
   assert.equal(await output(page).getByText('【L机构】', {exact:true}).count(), 2);
-  await channel(preview, '更换目标').click();
-  await channel(dialog, '查看合并').click();
+  await search.fill('柳明传');
+  await channel(dialog, '柳明传 → 【柳某乙】 1 处').click();
+  await preview.getByText('迁入 3 处 → 【柳某乙】', {exact:true}).waitFor();
+  await search.fill('柳某甲-曾用名1');
+  await target.click();
   await preview.getByLabel('柳明川的代号').selectOption('【柳某甲】');
   await channel(preview, '确认合并').click();
   const merged = mappings.locator('.mapping').filter({has:channel(page, '柳明川 → 【柳某甲】')});
@@ -568,12 +583,14 @@ test('搜索派生代号找到跨类别目标，预览三处后合并并撤销',
   assert.equal(await category.inputValue(), 'organization');
   assert.equal(await filter.inputValue(), '柳');
   await page.locator('#source-text mark[data-item="101"]').click();
-  await channel(page, '绑定到现有映射').click();
-  const picker = preview.getByRole('searchbox', {name:'搜索目标映射'});
+  await mappings.getByRole('region', {name:'出现位置'}).locator('.occurrence.current').click();
+  await channel(mappings, '换映射').click();
+  const bind = page.getByRole('region', {name:'换映射'});
+  const picker = bind.getByRole('searchbox', {name:'搜索目标映射'});
   await picker.fill('柳某甲-曾用名1');
-  await channel(preview, '柳明川 → 【柳某甲】 99 处').click();
-  await preview.getByLabel('柳明川的代号').selectOption('【柳某甲】');
-  await channel(preview, '应用到所选 1 处').click();
+  await channel(bind, '柳明川 → 【柳某甲】 99 处').click();
+  await bind.getByLabel('柳明川的代号').selectOption('【柳某甲】');
+  await channel(bind, '改绑所选 1 处').click();
   await merged.getByText('100 处', {exact:true}).waitFor();
   assert.equal(await category.inputValue(), 'person');
   assert.equal(await filter.inputValue(), '柳');
@@ -744,13 +761,13 @@ test('长位置列表可滚动到末尾并跨材料定位，正文仍可联动�
   assert.equal(await app.evaluate(({clipboard}) => clipboard.readText()), selected);
 });
 
-test('通过映射菜单管理别称，跨材料补位置沿用实际代号', async t => {
+test('映射内展开和筛选词条，跨材料补位置沿用实际代号', async t => {
   const {writeProject} = require('../build/project-file.cjs');
   const {runWorkspace} = await import('../build/engine/workspace.js');
   const {app, page, directory} = await open(t, {provider:'cpu', model:false});
   let state = {materials:[], groups:{}, activeId:null, undo:null, revision:0};
   for (const [title, text] of [
-    ['合成补录', '备注：小宁已提交回执。\n姓名：赵敏'],
+    ['合成补录', '备注：小宁已提交回执。\n姓名：赵敏\n存档文字张甲。'],
     ['合成笔录', '被询问人：张甲\n问：你以前叫什么？\n答：我以前叫小宁。'],
   ]) {
     state = (await runWorkspace(state, {op:'add', title, text})).state;
@@ -764,42 +781,42 @@ test('通过映射菜单管理别称，跨材料补位置沿用实际代号', as
   await channel(page.getByRole('tabpanel', {name:'脱敏'}), '打开项目').click();
   const mappings = page.getByRole('region', {name:'映射清单'});
   const mapping = mappings.locator('.mapping').filter({has:channel(page, '张甲 → 【张某1】')});
-  await channel(mapping, '张甲 → 【张某1】').click();
+  const main = channel(mapping, '张甲 → 【张某1】');
+  await main.click();
   const positions = mappings.getByRole('region', {name:'出现位置'});
-  await positions.getByLabel('按原词或别称筛选位置').selectOption('小宁');
-  assert.equal(await positions.getByRole('button', {name:'小宁的别称操作'}).count(), 0);
-
-  await channel(mapping, '张甲的映射操作').click();
-  await channel(mapping, '管理原词与别称').click();
-  const aliases = page.getByRole('region', {name:'管理原词与别称'});
-  const entries = aliases.locator('.alias-entry');
-  const term = entries.filter({has:channel(page, '小宁的位置操作')});
-  const primary = entries.filter({has:channel(page, '张甲的位置操作')});
-  await primary.getByText(/恢复原词/u).waitFor();
-  await channel(primary, '张甲的位置操作').click();
-  await channel(primary, '修正标注范围').click();
-  const adjustment = page.getByRole('region', {name:'调整清单'});
-  await adjustment.getByRole('heading', {name:'修正标注范围'}).waitFor();
-  assert.equal(await adjustment.getByLabel('代号', {exact:true}).count(), 0);
+  const chevron = channel(mapping, '张甲的词条');
+  assert.equal(await chevron.getAttribute('aria-expanded'), 'true');
+  const entries = mapping.locator('.mapping-term');
+  const term = entries.filter({has:channel(page, '小宁的词条操作')});
+  const primary = entries.filter({has:channel(page, '张甲的词条操作')});
+  await primary.getByText('★', {exact:true}).waitFor();
+  await channel(page, '赵敏 → 【赵某1】').click();
+  await term.waitFor({state:'detached'});
+  await main.click();
+  await term.waitFor();
+  await channel(primary, '张甲的词条操作').click();
+  await channel(primary, '编辑此词').click();
+  const adjustment = page.getByRole('region', {name:'编辑映射'});
+  assert.equal(await adjustment.getByLabel('原词', {exact:true}).inputValue(), '张甲');
+  assert.equal(await adjustment.getByLabel('代号', {exact:true}).inputValue(), '张某1');
   await channel(adjustment, '取消').click();
-  const aliasButton = term.getByRole('button', {name:/小宁.*曾用名1.*1 处/});
+  const aliasButton = term.getByRole('button', {name:/小宁.*1 处/});
   await aliasButton.click();
-  await page.keyboard.press('Tab');
-  await aliasButton.focus();
-  assert.deepEqual(await aliasButton.evaluate(button => {
-    const row = button.closest('.alias-entry');
-    const list = row.parentElement;
-    const outer = list.getBoundingClientRect();
-    const inner = row.getBoundingClientRect();
-    return {sameInset:Math.abs(inner.left - outer.left - (outer.right - inner.right)) < 1,
-      rowFocus:getComputedStyle(row).boxShadow !== 'none', innerFocus:getComputedStyle(button).outlineStyle};
-  }), {sameInset:true, rowFocus:true, innerFocus:'none'});
-  await aliases.getByRole('region', {name:'原词位置'}).getByText(/合成笔录/u).waitFor();
-  await channel(term, '小宁的位置操作').click();
-  await channel(term, '添加位置').click();
-  const adjust = page.getByRole('region', {name:'调整清单'});
-  await adjust.getByRole('checkbox', {name:/选择合成补录.*小宁/u}).check();
-  assert.equal(await adjust.getByRole('checkbox', {name:/选择合成笔录.*小宁/u}).count(), 0);
+  assert.equal(await positions.locator('.occurrence').count(), 1);
+  await positions.locator('.occurrence').click();
+  assert.deepEqual(await positions.locator('.occurrence-actions button').allTextContents(), ['改范围', '换映射', '不脱敏']);
+  await chevron.click();
+  await term.waitFor({state:'detached'});
+  assert.equal(await positions.locator('.occurrence').count(), 2);
+  await chevron.click();
+  await channel(mapping, '张甲的映射操作').click();
+  await channel(mapping, '补找未脱敏位置').click();
+  const adjust = page.getByRole('region', {name:'补找未脱敏位置'});
+  await adjust.getByText('0 / 2 处').waitFor();
+  await channel(adjust, '取消').click();
+  await channel(term, '小宁的词条操作').click();
+  await channel(term, '补找未脱敏位置').click();
+  await channel(adjust, '全部纳入').click();
   const locate = channel(adjust, '第 1 行 · 定位原文');
   await locate.waitFor();
   assert.deepEqual(await adjust.locator('.impact-entry dd').allTextContents(), ['小宁', '【张某1-曾用名1】']);
@@ -811,24 +828,166 @@ test('通过映射菜单管理别称，跨材料补位置沿用实际代号', as
   assert.equal(await channel(page, '导出 TXT').isEnabled(), true);
   await page.locator('.material-row').filter({hasText:'合成补录'}).click();
   assert.equal(await channel(page, '导出 TXT').isDisabled(), true);
-  await channel(adjust, '应用到所选 1 处').click();
+  await channel(adjust, '保存').click();
   await term.getByText('2 处', {exact:true}).waitFor();
   await output(page).getByText('【张某1-曾用名1】', {exact:true}).waitFor();
   assert.equal(await channel(page, '导出 TXT').isEnabled(), true);
 
-  await channel(term, '小宁的位置操作').click();
-  await channel(term, '改绑位置').click();
-  await channel(adjust, '赵敏 → 【赵某1】 1 处').click();
-  await adjust.getByRole('checkbox', {name:/选择合成补录.*小宁/u}).check();
-  await channel(adjust, '改绑所选 1 处').click();
+  await channel(term, '小宁的词条操作').click();
+  await channel(term, '拆出或改绑').click();
+  const transfer = page.getByRole('region', {name:'拆出或改绑'});
+  await channel(transfer, '赵敏 → 【赵某1】 1 处').click();
+  await transfer.getByRole('checkbox', {name:/选择合成笔录.*小宁/u}).uncheck();
+  await channel(transfer, '改绑所选 1 处').click();
+  await main.click();
   await term.getByText('1 处', {exact:true}).waitFor();
   await output(page).getByText('【赵某1-曾用名1】', {exact:true}).waitFor();
-  await channel(term, '小宁的位置操作').click();
-  await channel(term, '移出位置').click();
-  await adjust.getByRole('checkbox', {name:'全选本次结果'}).check();
-  await channel(adjust, '移出所选 1 处').click();
-  await primary.waitFor();
+  await channel(term, '小宁的词条操作').click();
+  await channel(term, '取消此词脱敏').click();
+  await channel(page.getByRole('region', {name:'取消此词脱敏'}), '移出所选 1 处').click();
+  await channel(positions, '＋ 归并其他词').waitFor();
   assert.equal(await term.count(), 0);
+});
+
+async function openMappingEditProject(t, {sameWord = false, repeated = false} = {}) {
+  const {writeProject} = require('../build/project-file.cjs');
+  const {runWorkspace} = await import('../build/engine/workspace.js');
+  const project = await open(t, {provider:'cpu', model:false});
+  const {app, page, directory} = project;
+  const state = {materials:[], groups:{}, activeId:null, undo:null, revision:0};
+  const run = request => runWorkspace(state, request);
+  const addFixture = async (title, text) => {
+    await run({op:'add', title, text});
+    await run({op:'scan', materialId:state.activeId});
+  };
+  await addFixture('原笔录', repeated ? '备注：子申博元到场。\n复核：子申博元已签收。' : '备注：子申博元到场。');
+  const old = await run({op:'search', text:'子申博元'});
+  await run({op:'apply', change:{mode:'create', type:'person', code:'人员4', positions:old}});
+  await addFixture('补充笔录', '核对申博元的材料。\n请申博元签收。');
+  if (sameWord) {
+    await addFixture('已有同名材料', '报名人：申博元。');
+    const positions = await run({op:'search', text:'申博元', materialId:state.activeId});
+    await run({op:'apply', change:{mode:'create', type:'person', code:'申某1', positions}});
+  }
+  state.activeId = '1';
+  const path = join(directory, '映射编辑.lrproj');
+  await writeProject(path, state);
+  await app.evaluate(({dialog}, path) => {
+    dialog.showOpenDialog = async () => ({canceled:false, filePaths:[path]});
+  }, path);
+  await channel(page.getByRole('tabpanel', {name:'脱敏'}), '打开项目').click();
+  const mappings = page.getByRole('region', {name:'映射清单'});
+  const original = channel(mappings, '子申博元 → 【人员4】');
+  await original.waitFor();
+  return {page, original, mappings, editor:page.getByRole('region', {name:'编辑映射'})};
+}
+
+test('统一编辑自动勾选原位置，采纳还原代号，并原子撤销跨材料纳入', async t => {
+  const {page, original, editor} = await openMappingEditProject(t);
+  await original.dblclick();
+  const raw = editor.getByLabel('原词', {exact:true});
+  const code = editor.getByLabel('代号', {exact:true});
+  await raw.fill('申博元');
+  await editor.locator('.mapping-edit-row input:checked').waitFor();
+  assert.equal(await code.inputValue(), '人员4');
+  await channel(editor, '改用【申某1】').click();
+  assert.equal(await code.inputValue(), '申某1');
+  await channel(editor, '还原【人员4】').click();
+  await channel(editor, '关闭代号建议').click();
+  await code.fill('自定义代号');
+  assert.equal(await channel(editor, '改用【申某1】').count(), 0);
+  const extra = editor.getByRole('region', {name:'未脱敏同词'});
+  await extra.getByText('0 / 2 处').waitFor();
+  await channel(extra, '全部纳入').click();
+  await extra.getByText('2 / 2 处').waitFor();
+  await channel(extra, '查看 ▾').click();
+  await extra.getByLabel('未脱敏同词范围').selectOption('current');
+  await extra.getByText('本份材料没有同词位置').waitFor();
+  await extra.getByLabel('未脱敏同词范围').selectOption('all');
+  await extra.getByRole('checkbox').last().uncheck();
+  await extra.getByText('1 / 2 处').waitFor();
+  await channel(extra, '定位 ↗').first().click();
+  await page.locator('#source-text').getByText(/核对申博元的材料/u).waitFor();
+  await editor.waitFor();
+  await channel(extra, '关闭未脱敏同词').click();
+  await extra.waitFor({state:'detached'});
+  assert.doesNotMatch(await editor.locator('.apply-bar').textContent(), /纳入/u);
+  await code.fill('另一个手改代号');
+  assert.equal(await extra.count(), 0);
+  await raw.fill('子申博元');
+  await raw.fill('申博元');
+  await channel(editor, '改用【申某1】').click();
+  await extra.getByText('0 / 2 处').waitFor();
+  await channel(extra, '全部纳入').click();
+  await editor.getByText('影响预览').waitFor();
+  await editor.locator('.impact-entry').nth(2).waitFor();
+  await channel(editor, '保存').click();
+  await output(page).getByText('【申某1】', {exact:true}).last().waitFor();
+  assert.equal(await output(page).getByText('【申某1】', {exact:true}).count(), 2);
+  await channel(page.locator('.notice'), '撤销').click();
+  await original.waitFor();
+  assert.match(await output(page).innerText(), /核对申博元的材料/u);
+  assert.equal(await output(page).getByText('【申某1】', {exact:true}).count(), 0);
+  await page.locator('.material-row').filter({hasText:'原笔录'}).click();
+  await output(page).getByText('【人员4】', {exact:true}).waitFor();
+});
+
+test('新原词已有映射可默认并入，也可独立保存原代号', async t => {
+  const {page, original, editor, mappings} = await openMappingEditProject(t, {sameWord:true});
+  const edit = async () => {
+    await original.dblclick();
+    await editor.getByLabel('原词', {exact:true}).fill('申博元');
+    await editor.locator('.mapping-edit-row input:checked').waitFor();
+    assert.ok(await editor.getByRole('radio', {name:'直接并入【申某1】'}).isChecked());
+  };
+  await edit();
+  assert.equal(await editor.getByLabel('代号', {exact:true}).count(), 0);
+  await channel(editor, '全部纳入').click();
+  await channel(editor, '保存').click();
+  const target = mappings.locator('.mapping').filter({has:channel(page, '申博元 → 【申某1】')});
+  await target.getByText('4 处', {exact:true}).waitFor();
+  assert.equal(await original.count(), 0);
+  await channel(page.locator('.notice'), '撤销').click();
+  await edit();
+  await editor.getByRole('radio', {name:'作为独立映射保留'}).click();
+  assert.equal(await editor.getByLabel('代号', {exact:true}).inputValue(), '人员4');
+  await channel(editor, '改用【申某2】').waitFor();
+  await channel(editor, '保存').click();
+  await channel(mappings, '申博元 → 【人员4】').waitFor();
+  await target.getByText('1 处', {exact:true}).waitFor();
+});
+
+test('正文子串一步改范围，活动位置不脱敏可由顶部撤销', async t => {
+  const {page, original, editor, mappings} = await openMappingEditProject(t, {repeated:true});
+  const marks = page.locator('#source-text mark');
+  await marks.first().click();
+  await channel(page, '改这处').waitFor();
+  await channel(page, '改映射').waitFor();
+  await channel(page, '保留原文').waitFor();
+  await marks.first().evaluate(mark => {
+    const range = document.createRange();
+    const node = mark.firstChild;
+    range.setStart(node, 1);
+    range.setEnd(node, node.textContent.length);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await channel(page, '将『子申博元』改为『申博元』').click();
+  await channel(role(page, '也修正其他同词位置？'), '只改这处').click();
+  await marks.filter({hasText:/^申博元$/u}).waitFor();
+  assert.equal(await editor.count(), 0);
+  await channel(page.locator('.notice'), '撤销').click();
+  await original.click();
+  const positions = mappings.getByRole('region', {name:'出现位置'});
+  await positions.locator('.occurrence').last().click();
+  assert.equal(await positions.locator('.occurrence-actions').count(), 1);
+  await channel(positions, '不脱敏').click();
+  await channel(page.locator('.notice'), '撤销').waitFor();
+  assert.equal(await output(page).getByText('【人员4】', {exact:true}).count(), 1);
+  await channel(page.locator('.notice'), '撤销').click();
+  await output(page).getByText('【人员4】', {exact:true}).last().waitFor();
+  assert.equal(await output(page).getByText('【人员4】', {exact:true}).count(), 2);
 });
 
 test('移除最后一份材料后可以搜索、修改、保存、恢复和删除零位置映射', async t => {
@@ -850,16 +1009,11 @@ test('移除最后一份材料后可以搜索、修改、保存、恢复和删�
   assert.equal(await scope.inputValue(), 'all');
   assert.match(await (await app.browserWindow(page)).evaluate(window => window.getTitle()), /\*/u);
   await review.getByRole('searchbox', {name:'搜索映射'}).fill('张甲');
-  await channel(group, '张甲的映射操作').click();
-  await channel(group, '管理原词与别称').click();
-  const aliases = page.getByRole('region', {name:'管理原词与别称'});
-  await aliases.getByRole('button', {name:/张甲.*恢复原词.*0 处/u}).waitFor();
-  assert.equal(await aliases.getByText('小宁', {exact:true}).count(), 0);
-  await channel(aliases, '返回映射清单').click();
-  await channel(group, '修改代号').click();
-  const adjust = page.getByRole('region', {name:'调整清单'});
+  assert.equal(await channel(group, '张甲的词条').count(), 0);
+  await channel(group, '编辑').click();
+  const adjust = page.getByRole('region', {name:'编辑映射'});
   await adjust.getByLabel('代号', {exact:true}).fill('当事人甲');
-  await channel(adjust, '确认改代号').click();
+  await channel(adjust, '保存').click();
   await channel(review, '张甲 → 【当事人甲】').waitFor();
   await app.evaluate(({dialog}, path) => {
     dialog.showOpenDialog = async () => ({canceled:false, filePaths:[path]});
@@ -902,8 +1056,8 @@ test('移除最后一份材料后可以搜索、修改、保存、恢复和删�
 
   await reopen.page.getByRole('tab', {name:'脱敏'}).click();
   await channel(reopenedReview, '张甲的映射操作').click();
-  await channel(reopenedReview, '删除映射').click();
-  await channel(role(reopen.page, '删除映射'), '确认删除').click();
+  await channel(reopenedReview, '取消脱敏').click();
+  await channel(role(reopen.page, '取消脱敏'), '确认').click();
   await savedMapping.waitFor({state:'detached'});
   await channel(reopenedReview, '撤销上次订正').click();
   await savedMapping.waitFor();

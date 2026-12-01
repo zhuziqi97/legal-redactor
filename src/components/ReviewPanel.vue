@@ -13,7 +13,10 @@ const props = defineProps<{
 const category = defineModel<MappingCategory>('category', {required: true});
 const emit = defineEmits<{
   jump: [row: Occurrence]; issue: [issue: Issue]; undo: []; create: [];
-  group: [action: 'edit' | 'aliases' | 'merge' | 'delete', group: Group];
+  group: [action: 'edit' | 'supplement' | 'merge' | 'delete', group: Group];
+  term: [action: 'edit' | 'supplement' | 'primary' | 'rebind' | 'remove', group: Group, word: string, rows: Occurrence[]];
+  addTerm: [group: Group];
+  positionAction: [action: 'range' | 'bind' | 'keep', row: Occurrence];
   scope: [scope: MappingScope, remember: boolean];
 }>();
 
@@ -21,6 +24,7 @@ const query = ref('');
 const showPending = ref(false);
 const groupId = ref<string | null>(null);
 const termFilter = ref('');
+const expanded = ref(false);
 const list = ref<HTMLElement>();
 const positionList = ref<InstanceType<typeof OccurrenceList>>();
 const search = computed(() => query.value.trim().toLocaleLowerCase());
@@ -33,23 +37,41 @@ const filtered = computed(() => props.groups.flatMap(group => {
   const scoped = scope.value === 'all' ? group.occurrences : group.occurrences.filter(belongs);
   if (!scoped.length && (scope.value === 'current' || group.occurrences.length)) return [];
   const {found, terms} = matchMapping(group, search.value, scoped);
-  return found ? [{ group, matched: terms, count: scoped.length }] : [];
+  const words = mappingTerms(group);
+  if (!words.has(group.primary)) words.set(group.primary, []);
+  const entries = [...words].map(([word, rows]) => ({word, rows}))
+    .sort((a, b) => Number(b.word === group.primary) - Number(a.word === group.primary));
+  return found ? [{ group, matched: terms, count: scoped.length, entries }] : [];
 }));
 const pending = computed(() => props.pending.filter(belongs));
 const mapping = computed(() => showPending.value ? null : props.groups.find(group => group.id === groupId.value));
 const terms = computed(() => mapping.value ? mappingTerms(mapping.value) : new Map<string, Occurrence[]>());
-const options = computed(() => [...terms.value.keys()].sort((a, b) => Number(b === mapping.value?.primary) - Number(a === mapping.value?.primary)));
+const multiTerm = computed(() => !!mapping.value &&
+  (terms.value.size > 1 || terms.value.size === 1 && !terms.value.has(mapping.value.primary)));
 const positions = computed(() => {
-  const rows = showPending.value ? pending.value : (terms.value.get(termFilter.value) || mapping.value?.occurrences || []).filter(belongs);
+  const rows = showPending.value ? pending.value : (termFilter.value
+    ? terms.value.get(termFilter.value) ?? [] : mapping.value?.occurrences ?? []).filter(belongs);
   return [...rows].sort((a, b) => Number(a.materialId) - Number(b.materialId) || a.start - b.start);
 });
 const activeIndex = computed(() => positions.value.findIndex(isCurrent));
 const hidden = computed(() => !!mapping.value && !filtered.value.some(entry => entry.group.id === mapping.value?.id));
 
 function selectGroup(id: string) {
+  if (groupId.value !== id || showPending.value) expanded.value = true;
   showPending.value = false;
   groupId.value = id;
   termFilter.value = '';
+  resetPositionScroll();
+}
+function toggleWords(id: string) {
+  if (mapping.value?.id !== id) selectGroup(id);
+  else {
+    expanded.value = !expanded.value;
+    if (!expanded.value) selectGroup(id);
+  }
+}
+function selectTerm(word: string) {
+  termFilter.value = termFilter.value === word ? '' : word;
   resetPositionScroll();
 }
 
@@ -120,20 +142,24 @@ defineExpose({ selectGroup, reveal, showGroup });
     <div v-if="hidden" class="hidden-mapping"><button class="button small quiet" @click="showCurrent">查看所属映射</button></div>
     <div ref="list" class="review-list">
       <p v-if="!filtered.length" class="muted-empty">{{ search || category !== 'all' || groups.length ? '没有匹配的映射' : '没有映射' }}</p>
-      <div v-for="{group, matched, count} in filtered" :key="group.id"
-        v-memo="[group, matched, count, mapping?.id === group.id, locked, groups.length > 1]" class="mapping"
+      <div v-for="{group, matched, count, entries} in filtered" :key="group.id" class="mapping"
         :class="{ 'mapping-selected': mapping?.id === group.id }">
         <div class="mapping-row">
-          <button class="mapping-toggle" :aria-pressed="mapping?.id === group.id" @click="selectGroup(group.id)">
-            <span class="mapping-title"><strong>{{ group.primary }}</strong><span class="mapping-arrow"> → </span><span class="chip" :class="categoryColor(group.type)">{{ group.code }}</span></span>
+          <button v-if="entries.length > 1" class="button quiet small mapping-chevron"
+            :aria-label="`${group.primary}的词条`" :aria-expanded="mapping?.id === group.id && expanded" @click="toggleWords(group.id)">
+            <span aria-hidden="true">{{ mapping?.id === group.id && expanded ? '▾' : '▸' }}</span>
+          </button>
+          <button class="mapping-toggle" :aria-pressed="mapping?.id === group.id" @click="selectGroup(group.id)"
+            @dblclick="!locked && emit('group', 'edit', group)">
+            <span class="mapping-title"><strong :title="group.primary">{{ group.primary }}</strong><span class="mapping-arrow"> → </span><span class="chip" :class="categoryColor(group.type)" :title="group.code">{{ group.code }}</span></span>
           </button>
           <div class="mapping-actions">
-            <span v-if="count === group.occurrences.length" class="mapping-count">{{ count }} 处</span>
-            <button class="button small quiet rename-button" :disabled="locked" @click="emit('group', 'edit', group)">修改代号</button>
+            <span class="mapping-count"><template v-if="entries.length > 1">{{ entries.length }} 词 · </template>{{ count }} 处</span>
+            <button class="button small quiet edit-mapping-button" :disabled="locked" @click="selectGroup(group.id); emit('group', 'edit', group)">编辑</button>
             <MappingMenu :label="`${group.primary}的映射操作`" :disabled="locked">
-              <button @click="emit('group', 'aliases', group)">管理原词与别称</button>
               <button v-if="group.occurrences.length && groups.length > 1" @click="emit('group', 'merge', group)">合并到其他映射</button>
-              <button class="danger" @click="emit('group', 'delete', group)">删除映射</button>
+              <button v-if="material" @click="emit('group', 'supplement', group)">补找未脱敏位置</button>
+              <button class="danger" @click="emit('group', 'delete', group)">取消脱敏</button>
             </MappingMenu>
           </div>
         </div>
@@ -141,21 +167,43 @@ defineExpose({ selectGroup, reveal, showGroup });
           <span v-if="matched.length">命中 {{ matched.join('、') }}</span>
           <span v-if="count !== group.occurrences.length" class="scope-count">本份 {{ count }} 处 / 共 {{ group.occurrences.length }} 处</span>
         </div>
+        <div v-if="entries.length > 1 && mapping?.id === group.id && expanded" class="mapping-terms" role="group" aria-label="词条">
+          <div v-for="{word, rows} in entries" :key="word" class="mapping-term" :class="{ 'term-selected': termFilter === word }">
+            <button class="term-toggle" :aria-pressed="termFilter === word" @click="selectTerm(word)">
+              <strong :title="word"><span v-if="word === group.primary" title="恢复原词" aria-label="恢复原词">★ </span>{{ word }}</strong>
+              <span>{{ rows.filter(belongs).length }} 处</span>
+            </button>
+            <MappingMenu :label="`${word}的词条操作`" :disabled="locked">
+              <button @click="emit('term', 'edit', group, word, rows)">编辑此词</button>
+              <button @click="emit('term', 'supplement', group, word, rows)">补找未脱敏位置</button>
+              <template v-if="rows.length">
+                <button v-if="word !== group.primary" @click="emit('term', 'primary', group, word, rows)">设为恢复原词</button>
+                <button @click="emit('term', 'rebind', group, word, rows)">拆出或改绑</button>
+                <button class="danger" @click="emit('term', 'remove', group, word, rows)">取消此词脱敏</button>
+              </template>
+            </MappingMenu>
+          </div>
+        </div>
       </div>
     </div>
-    <section v-if="showPending || (mapping?.occurrences.length && !hidden)" class="mapping-positions" :aria-label="showPending ? '待核位置' : '出现位置'">
+    <section v-if="showPending || (mapping && !hidden)" class="mapping-positions" :aria-label="showPending ? '待核位置' : '出现位置'">
       <div class="position-heading">
         <h3>{{ showPending ? '待核位置' : '出现位置' }}</h3>
-        <div v-if="mapping && options.length > 1" class="position-filter">
-          <select v-model="termFilter" aria-label="按原词或别称筛选位置" @change="resetPositionScroll">
-            <button type="button"><component :is="'selectedcontent'" /></button>
-            <option value="">全部原词</option>
-            <option v-for="term in options" :key="term" :value="term">{{ term }}</option>
-          </select>
-        </div>
+        <button v-if="mapping && !multiTerm && material" class="button small quiet" :disabled="locked || opening"
+          @click="emit('addTerm', mapping)">＋ 归并其他词</button>
       </div>
       <OccurrenceList ref="positionList" :rows="positions" :current-index="activeIndex" :disabled="locked" @locate="emit('jump', $event)">
         <p class="muted-empty">{{ showPending ? '当前范围没有待核位置' : '当前范围没有出现位置' }}</p>
+        <template v-if="!showPending" #detail="{row}">
+          <template v-if="row.replacement !== mapping?.code"> · {{ row.replacement }}</template>
+        </template>
+        <template v-if="!showPending" #active="{row}">
+          <div class="occurrence-actions">
+            <button class="button small quiet" :disabled="locked || opening" @click="emit('positionAction', 'range', row)">改范围</button>
+            <button class="button small quiet" :disabled="locked || opening" @click="emit('positionAction', 'bind', row)">换映射</button>
+            <button class="button small quiet" :disabled="locked || opening" @click="emit('positionAction', 'keep', row)">不脱敏</button>
+          </div>
+        </template>
       </OccurrenceList>
       <div v-if="mapping && positions.length" class="item-nav">
         <button class="button small quiet" :disabled="locked || opening || activeIndex <= 0" @click="emit('jump', positions[activeIndex - 1]!)">↑ 上一处</button>

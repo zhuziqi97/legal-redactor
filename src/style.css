@@ -479,10 +479,20 @@ dialog::backdrop { top: calc(env(titlebar-area-height, 36px) + 1px); background:
 .mapping:has(> .mapping-row > .mapping-toggle:hover):not(.mapping-selected) { background: #eaf1fc; }
 .mapping:has(> .mapping-row > .mapping-toggle:focus-visible) { border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); }
 .mapping-row > .mapping-toggle:focus-visible { outline: none; }
-.mapping-title { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
-.mapping-title .chip { max-width: 100%; vertical-align: baseline; }
+.mapping-title { display: flex; align-items: baseline; gap: 3px; min-width: 0; font-size: 13px; }
+.mapping-title strong, .term-toggle strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapping-title .chip { flex: 0 1 auto; min-width: 0; max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mapping-arrow { color: var(--muted); }
-.rename-button.button { padding-inline: 5px; }
+.edit-mapping-button.button { padding-inline: 5px; }
+.mapping-chevron.button { flex: none; width: 22px; padding-inline: 0; }
+.mapping-terms { margin: 3px 3px 0 14px; padding-left: 7px; border-left: 1px solid var(--accent-edge); }
+.mapping-term { display: flex; align-items: center; min-width: 0; border-radius: 5px; }
+.mapping-term.term-selected { background: var(--accent-soft); }
+.term-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 7px; flex: 1;
+  min-width: 0; min-height: 28px; border: 0; text-align: left; font-size: 12px;
+}
+.term-toggle span { flex: none; color: var(--muted); }
 .mapping-meta {
   display: flex; gap: 6px; padding: 1px 7px 0 19px; color: var(--muted); font-size: 11px;
 }
@@ -494,10 +504,10 @@ dialog::backdrop { top: calc(env(titlebar-area-height, 36px) + 1px); background:
 }
 .position-heading { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; padding: 5px 11px; }
 .position-heading h3 { flex: none; font-size: 13px; }
-.position-filter { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.position-filter select { font-size: 12px; }
 .position-list { flex: 1; min-height: 0; overflow: auto; padding: 2px 8px 6px; }
 .position-list .occurrence { width: 100%; margin-inline: 0; }
+.position-list .occurrence:has(+ .occurrence-actions) { margin-bottom: 0; }
+.occurrence-actions { display: flex; align-items: center; gap: 3px; height: 34px; padding-inline: 6px; }
 .windowed-occurrences .occurrence { height: var(--result-row-height); margin-block: 0; overflow: hidden; }
 .windowed-occurrences .occurrence-meta,
 .windowed-occurrences .project-result-heading span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -533,7 +543,7 @@ dialog::backdrop { top: calc(env(titlebar-area-height, 36px) + 1px); background:
 
 /* Temporary position selection */
 .adjust-controls { padding: 4px 11px 8px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); }
-.adjust-controls h3 { font-size: 13px; color: #395575; font-weight: 650; }
+.adjust-controls { min-height: 0; overflow: auto; }
 .adjust-target { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .adjust-fields { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); gap: 7px; }
 .adjust-fields label { display: grid; gap: 3px; color: var(--muted); font-size: 12px; }
@@ -572,6 +582,25 @@ dialog::backdrop { top: calc(env(titlebar-area-height, 36px) + 1px); background:
 .edit-original-field textarea { grid-column: 1 / -1; width: 100%; min-height: 34px; max-height: 108px; resize: vertical; }
 .edit-field { display: grid; gap: 3px; color: var(--muted); font-size: 12px; }
 .edit-field input, .edit-field select { min-width: 0; }
+.code-input { display: flex; align-items: center; gap: 4px; padding: 0 5px; border: 1px solid var(--edge); border-radius: 6px; }
+.code-input:focus-within { border-color: var(--focus); }
+.code-input input { flex: 1; width: 100%; border: 0; padding-inline: 2px; background: transparent; }
+.code-input input:focus-visible { outline: 0; }
+.same-word-choice, .edit-suggestion, .edit-additions { min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 7px; }
+.same-word-choice, .edit-additions { display: grid; gap: 5px; }
+.same-word-choice label { display: flex; align-items: center; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.same-word-choice input { flex: none; margin: 0; }
+.edit-suggestion, .addition-toolbar, .addition-heading { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.edit-suggestion, .edit-derived, .addition-toolbar { color: var(--muted); font-size: 12px; }
+.edit-suggestion .button, .addition-heading > .button { margin-left: auto; }
+.edit-derived { overflow-wrap: anywhere; }
+.addition-heading { flex-wrap: nowrap; }
+.addition-title { flex: 1; min-width: 0; border: 0; padding: 3px; text-align: left; font-size: 12px; overflow-wrap: anywhere; }
+.addition-toolbar select { font-size: 12px; }
+.addition-toolbar span { margin-right: auto; }
+.edit-additions { margin-block: 5px; }
+.return-to-merge { justify-self: start; }
+.quick-range { max-width: min(440px, 60vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit-position-heading { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
 .edit-position-heading span { color: var(--muted); font-weight: 400; }
 .mapping-edit-row { border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; margin-bottom: 5px; overflow-wrap: anywhere; }
@@ -619,6 +648,9 @@ dialog::backdrop { top: calc(env(titlebar-area-height, 36px) + 1px); background:
 .disposition input { accent-color: var(--accent); }
 .group-preview, .disposition-preview { padding: 8px 10px; background: var(--surface); border-radius: 7px; font-size: 13px; }
 .group-preview span { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.merge-dialog { width: min(560px, calc(100vw - 40px)); overflow: hidden; }
+.merge-dialog .adjustment { max-height: min(720px, calc(100vh - 90px)); width: 100%; border: 0; }
+.merge-target { display: grid; gap: 6px; padding: 0 11px 8px; min-height: 0; }
 
 @media (max-width: 1100px) {
   .workspace-main { padding: 10px; }

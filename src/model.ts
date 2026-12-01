@@ -1,5 +1,5 @@
 import type { RedactionAPI } from '../electron/contract';
-import type { AliasTarget, Issue, Occurrence } from '../engine/workspace-types';
+import type { Issue, Occurrence } from '../engine/workspace-types';
 import type { WorkspaceReplies, WorkspaceView } from '../engine/workspace';
 export type { SourceFile } from '../electron/contract';
 export type { ViewOptions } from '../engine/preferences';
@@ -46,11 +46,10 @@ export function prettyError(error: unknown) {
 }
 
 export type Adjustment = {
-  mode: 'create' | 'bind' | 'remove' | 'edit' | 'rename' | 'merge' | 'primary';
+  mode: 'create' | 'bind' | 'remove' | 'edit' | 'merge' | 'primary';
   title: string;
   groupId: string;
   fixedTarget: boolean;
-  alias?: AliasTarget;
   rebindAlias?: string;
   targetOriginal?: string;
   type: string;
@@ -64,6 +63,9 @@ export type Adjustment = {
   targetCodes: Record<string, string>;
   edits: Record<string, Occurrence>;
   originalEdit?: OriginalEdit;
+  supplement?: 'word' | 'group';
+  additions: Occurrence[];
+  sameWordChoice: string;
   recoveryOriginal?: string;
   resolution: { mode: 'whole' | 'selected' | 'retain'; targetId?: string } | null;
   keep: boolean;

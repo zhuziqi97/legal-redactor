@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import type { TargetCodeChoice } from '../../engine/workspace-types';
 import MappingTargetPicker from './MappingTargetPicker.vue';
 import RecoveryChoice from './RecoveryChoice.vue';
@@ -11,10 +11,11 @@ const props = defineProps<{
   previewing: boolean; impact: AdjustmentPreviewResult | null; previewSources: AdjustmentPreview['sources'];
   targetCodeChoices: TargetCodeChoice[];
   mergePrompt: Issue | null; rangeFor: { materialId: string; id: number } | null;
-  suggestions: { rows: RangeSuggestion[]; error?: string } | null;
+  suggestions: { rows: RangeSuggestion[]; code: string; error?: string } | null;
+  additions?: Occurrence[]; sameWordGroups?: Group[]; sameWordTarget?: Group;
 }>();
 const emit = defineEmits<{
-  cancel: []; search: []; apply: []; chooseTarget: [];
+  cancel: []; search: []; apply: []; split: [];
   jump: [row: Pick<Occurrence, 'materialId' | 'itemId' | 'start' | 'end'>]; issue: [issue: Issue];
   reselect: [row: Occurrence]; original: [value: string];
 }>();
@@ -46,7 +47,6 @@ function locate(row: Occurrence) {
 }
 const editing = computed(() => props.draft.mode === 'edit');
 const merging = computed(() => props.draft.mode === 'merge');
-const renaming = computed(() => props.draft.mode === 'rename');
 const choosingPrimary = computed(() => props.draft.mode === 'primary');
 const pickingSource = ref(false);
 const originalWord = computed({
@@ -54,9 +54,72 @@ const originalWord = computed({
   set: value => { pickingSource.value = false; emit('original', value); },
 });
 const wordChanged = computed(() => originalWord.value !== props.draft.originalEdit?.base);
+const suggestionDismissed = ref(false);
+const adoptedCode = ref<{old: string; code: string}>();
+const suggestedCode = computed(() => wordChanged.value && (editCount.value || props.suggestions?.rows.some(row => row.candidates.length))
+  ? props.suggestions?.code : '');
+const codeText = (code: string) => code.replace(/^【|】$/gu, '');
+const showSuggestion = computed(() => !suggestionDismissed.value && suggestedCode.value &&
+  codeText(suggestedCode.value) !== codeText(props.draft.code.trim()));
+const appliedSuggestion = computed(() => adoptedCode.value?.code === props.draft.code ? adoptedCode.value : undefined);
+function acceptCode() {
+  if (!suggestedCode.value) return;
+  adoptedCode.value = {old: props.draft.code, code: codeText(suggestedCode.value)};
+  props.draft.code = adoptedCode.value.code;
+}
+function restoreCode() {
+  if (!adoptedCode.value) return;
+  props.draft.code = adoptedCode.value.old;
+  adoptedCode.value = undefined;
+}
+const derivedCodes = computed(() => {
+  const group = target.value;
+  const code = codeText(props.draft.code.trim());
+  if (!group || !code || code === codeText(group.code)) return [];
+  return [...new Set(group.occurrences.filter(row => row.replacement !== group.code).map(row =>
+    `【${code}${codeText(row.replacement).slice(codeText(group.code).length)}】`))];
+});
+const additionsDismissed = ref(false);
+const additionsOpen = ref(false);
+const additionScope = ref<'all' | 'current'>('all');
+const showAdditions = computed(() => !additionsDismissed.value && !!props.additions?.length);
+const additionWord = computed(() => {
+  const words = new Set(props.additions?.map(row => row.original));
+  return words.size === 1 ? words.values().next().value : '';
+});
+const scopedAdditions = computed(() => (props.additions ?? []).filter(row =>
+  additionScope.value === 'all' || row.materialId === props.materialId));
+const chosenAdditions = computed(() => new Set(props.draft.additions.map(positionKey)));
+const allAdditionsChosen = computed(() => !!props.additions?.length && props.additions.every(row => chosenAdditions.value.has(positionKey(row))));
+const scopedAdditionsChosen = computed(() => !!scopedAdditions.value.length && scopedAdditions.value.every(row =>
+  chosenAdditions.value.has(positionKey(row))));
+watch(() => props.additions, rows => {
+  const available = new Set(rows?.map(positionKey));
+  props.draft.additions = props.draft.additions.filter(row => available.has(positionKey(row)));
+});
+watch(originalWord, () => {
+  suggestionDismissed.value = false;
+  adoptedCode.value = undefined;
+  additionsDismissed.value = false;
+  additionsOpen.value = false;
+  additionScope.value = 'all';
+});
+function selectAdditions(rows: Occurrence[], checked: boolean) {
+  const next = new Map(props.draft.additions.map(row => [positionKey(row), row]));
+  for (const row of rows) {
+    if (checked) next.set(positionKey(row), row);
+    else next.delete(positionKey(row));
+  }
+  props.draft.additions = [...next.values()];
+}
+function dismissAdditions() {
+  props.draft.additions = [];
+  additionsDismissed.value = true;
+}
 const editCount = computed(() => Object.keys(props.draft.edits).length);
 const conflict = computed(() => props.mergePrompt?.merge);
 const conflictGroups = computed(() => props.groups.filter(group => conflict.value?.groups.includes(group.id)));
+const needsConflictChoice = computed(() => conflict.value && (conflict.value.reason !== 'value' || !!previewIssue.value?.merge));
 const mergeTarget = computed(() => props.groups.find(group => group.id === props.draft.resolution?.targetId));
 function occupiedCodes(group: Group) {
   return conflict.value?.occupants?.filter(item => item.groupId === group.id) ?? [];
@@ -99,25 +162,28 @@ const destination = computed(() => {
     return `迁入 ${count} 处 → ${preview.value.code}`;
   }
   if (editing.value && preview.value) return `${preview.value.primary} → ${preview.value.code}`;
-  return preview.value?.code || props.draft.alias?.code || target.value?.code || '';
+  return preview.value?.code || target.value?.code || '';
 });
 const canApply = computed(() => !props.locked && !props.rangeFor && preview.value !== null &&
   recoveryChoicesComplete(props.previewSources, props.draft.primaries));
 const applyLabel = computed(() => {
   if (choosingPrimary.value) return '确认设置';
-  if (renaming.value) return '确认改代号';
   if (props.draft.mode === 'remove') return `移出所选 ${selectedRows.value.length} 处`;
-  if (props.draft.resolution?.mode === 'whole') return '确认合并';
+  if (merging.value || props.draft.resolution?.mode === 'whole') return '确认合并';
   if (props.draft.resolution?.mode === 'selected') return '确认改绑';
   if (props.draft.rebindAlias) return `改绑所选 ${selectedRows.value.length} 处`;
   if (!editing.value) return `应用到所选 ${selectedRows.value.length} 处`;
-  return '应用修改';
+  return '保存';
 });
 const editSummary = computed(() => {
-  if (!editing.value || !editCount.value) return '';
-  if (props.draft.resolution?.mode === 'selected') return `改绑 ${editCount.value || selectedRows.value.length} 处`;
+  if (!editing.value) return '';
   if (props.draft.resolution?.mode === 'whole') return `合并本组 ${props.draft.rows.length} 处${preview.value ? `至「${preview.value.primary}」` : ''}`;
-  return `调整 ${editCount.value} 处原文范围`;
+  return [
+    editCount.value ? `${props.sameWordTarget ? '并入' : '改范围'} ${editCount.value} 处` : '',
+    props.draft.additions.length ? `纳入 ${props.draft.additions.length} 处` : '',
+    !props.sameWordTarget && props.draft.code.trim() && codeText(props.draft.code.trim()) !== codeText(target.value?.code ?? '')
+      ? `改用【${codeText(props.draft.code.trim())}】` : '',
+  ].filter(Boolean).join(' · ');
 });
 
 function changeSelection(key: string, checked: boolean) {
@@ -155,39 +221,69 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
 </script>
 
 <template>
-  <section class="card review adjustment" :class="{ 'merge-preview': merging || choosingPrimary }" aria-label="调整清单">
+  <section class="card review adjustment" :class="{ 'merge-preview': merging || choosingPrimary }" :aria-label="draft.title">
     <div class="review-heading">
-      <h2>{{ editing || merging || renaming || choosingPrimary ? draft.title : '调整清单' }}</h2>
+      <h2>{{ draft.title }}</h2>
       <div class="toolbar">
-        <button v-if="merging" class="button small quiet" :disabled="locked" @click="emit('chooseTarget')">更换目标</button>
         <button class="button small quiet" :disabled="locked" @click="emit('cancel')">取消</button>
       </div>
     </div>
+    <slot v-if="merging" name="merge-target" />
     <div v-if="!merging && !choosingPrimary" class="adjust-controls">
-      <h3 v-if="!editing && !renaming">{{ draft.title }}</h3>
-      <template v-if="renaming && target">
-        <p class="adjust-target">{{ target.primary }} → {{ target.code }}</p>
-        <label class="edit-field">代号<input ref="codeInput" v-model="draft.code" :disabled="editingLocked" maxlength="42"></label>
-      </template>
       <template v-if="editing && target">
         <div class="edit-original-field">
           <label for="mapping-original">原词</label>
-          <button type="button" class="button small quiet" :disabled="locked" @click="takeFrom()">从原文取词</button>
-          <textarea id="mapping-original" ref="originalInput" v-model="originalWord" rows="1" :disabled="editingLocked"></textarea>
+          <button v-if="editRows.length" type="button" class="button small quiet" :disabled="locked" @click="takeFrom()">从原文重选</button>
+          <textarea id="mapping-original" ref="originalInput" v-model="originalWord" rows="1"
+            :disabled="editingLocked || !editRows.length"></textarea>
         </div>
-        <div class="edit-position-heading">出现位置 <span>{{ wordChanged ? `已选 ${editCount} / ` : '' }}{{ editRows.length }} 处</span></div>
+        <fieldset v-if="sameWordTarget" class="same-word-choice">
+          <legend>已有同词映射</legend>
+          <label v-for="group in sameWordGroups" :key="group.id">
+            <input type="radio" name="same-word-mapping" :checked="sameWordTarget?.id === group.id" :disabled="editingLocked"
+              @change="draft.resolution = null; draft.sameWordChoice = group.id">
+            <span>直接并入{{ group.code }}</span>
+          </label>
+          <label><input type="radio" name="same-word-mapping" :disabled="editingLocked"
+            @change="draft.resolution = null; draft.sameWordChoice = 'retain'">作为独立映射保留</label>
+        </fieldset>
+        <template v-else>
+          <div class="edit-field">
+            <label for="mapping-code">代号</label>
+            <span class="code-input">
+              <span aria-hidden="true">【</span>
+              <input id="mapping-code" ref="codeInput" v-model="draft.code" :disabled="editingLocked" maxlength="42"
+                @input="adoptedCode = undefined">
+              <span aria-hidden="true">】</span>
+            </span>
+          </div>
+          <div v-if="appliedSuggestion || showSuggestion" class="edit-suggestion">
+            <span>{{ appliedSuggestion ? `已改用【${appliedSuggestion.code}】` : '按新原词建议' }}</span>
+            <button v-if="appliedSuggestion" type="button" class="button small quiet" :disabled="editingLocked" @click="restoreCode">
+              还原【{{ codeText(appliedSuggestion.old) }}】
+            </button>
+            <button v-else type="button" class="button small quiet" :disabled="editingLocked" @click="acceptCode">改用{{ suggestedCode }}</button>
+            <button v-if="!appliedSuggestion" type="button" class="button small quiet icon-button" aria-label="关闭代号建议"
+              :disabled="editingLocked" @click="suggestionDismissed = true">×</button>
+          </div>
+          <p v-if="derivedCodes.length" class="edit-derived">衍生代号同步改为{{ derivedCodes.join('、') }}</p>
+          <button v-if="draft.sameWordChoice === 'retain'" class="button small quiet return-to-merge" type="button"
+            :disabled="editingLocked" @click="draft.sameWordChoice = ''">改为并入已有映射</button>
+        </template>
       </template>
       <div v-if="draft.mode === 'create'" class="adjust-fields">
         <label>类别<select v-model="draft.type" aria-label="类别" :disabled="editingLocked"><option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option></select></label>
         <label>代号<input ref="codeInput" v-model="draft.code" :disabled="editingLocked" :placeholder="preview?.code || '自动分配'"></label>
       </div>
-      <p v-if="draft.alias || draft.fixedTarget && target" class="adjust-target">
-        {{ draft.alias?.original || target?.primary }} → {{ draft.alias?.code || target?.code }}
+      <p v-if="draft.fixedTarget && target" class="adjust-target">
+        {{ target.primary }} → {{ target.code }}
       </p>
       <MappingTargetPicker v-if="draft.mode === 'bind' && !draft.fixedTarget" v-model="draft.groupId"
         :groups="targetGroups" :references="targetReferences" :disabled="editingLocked" autofocus />
+      <button v-if="draft.title === '拆出或改绑'" class="button small quiet return-to-merge" :disabled="locked || !selectedRows.length"
+        @click="emit('split')">拆出为新映射</button>
       <form v-if="canSearch" class="candidate-search" @submit.prevent="emit('search')">
-        <input v-if="!draft.alias" ref="candidateInput" v-model="draft.query" type="search" aria-label="查找同文位置" placeholder="输入原词找位置">
+        <input ref="candidateInput" v-model="draft.query" type="search" aria-label="查找同文位置" placeholder="输入原词找位置">
         <select v-model="draft.scope" aria-label="候选材料范围">
           <option value="all">全部材料</option><option value="current">本份材料</option>
         </select>
@@ -207,6 +303,7 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
       <span>{{ checkedResults }} / {{ resultCount }} 处</span>
     </div>
     <div v-if="editing" class="adjust-results">
+      <div v-if="editRows.length && (wordChanged || pickingSource)" class="edit-position-heading">原有位置 <span>{{ editCount }} / {{ editRows.length }} 处</span></div>
       <p v-if="pickingSource" class="edit-position-status" role="status">选择要取词的那一处。</p>
       <p v-if="wordChanged && !originalWord.trim()" class="edit-position-status">请输入原词。</p>
       <p v-else-if="wordChanged && !suggestions" class="edit-position-status" role="status">正在匹配原文位置…</p>
@@ -214,7 +311,7 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
       <div v-if="clearMatches.length > 1" class="edit-batch">
         <button type="button" class="button small" :disabled="editingLocked" @click="toggleClearMatches">{{ allClearSelected ? '取消明确匹配' : '全选明确匹配' }}</button>
       </div>
-      <div v-for="{ key, row, options, selected: replacement } in editRows" :key="key" class="mapping-edit-row"
+      <div v-for="{ key, row, options, selected: replacement } in wordChanged || pickingSource ? editRows : []" :key="key" class="mapping-edit-row"
         :class="{ current: rangeFor?.materialId === row.materialId && rangeFor.id === row.itemId, checked: !!replacement }">
         <div class="mapping-edit-actions">
           <span class="occurrence-meta">{{ row.title }} · 第 {{ row.line }} 行</span>
@@ -240,9 +337,51 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
           <button class="button small quiet" :disabled="locked" @click="takeFrom(row)">从这处取词</button>
         </div>
       </div>
+      <section v-if="showAdditions && additions" class="edit-additions" aria-label="未脱敏同词">
+        <div class="addition-heading">
+          <button type="button" class="addition-title" :aria-expanded="additionsOpen" @click="additionsOpen = !additionsOpen">
+            另有 {{ additions.length }} 处未脱敏<template v-if="additionWord">的「{{ additionWord }}」</template>
+          </button>
+          <button type="button" class="button small quiet icon-button" aria-label="关闭未脱敏同词" :disabled="editingLocked" @click="dismissAdditions">×</button>
+        </div>
+        <div class="addition-toolbar">
+          <span>{{ chosenAdditions.size }} / {{ additions.length }} 处</span>
+          <button type="button" class="button small" :disabled="editingLocked" @click="selectAdditions(additions, !allAdditionsChosen)">
+            {{ allAdditionsChosen ? '取消全选' : '全部纳入' }}
+          </button>
+          <button type="button" class="button small quiet" :aria-expanded="additionsOpen" @click="additionsOpen = !additionsOpen">
+            {{ additionsOpen ? '收起 ▴' : '查看 ▾' }}
+          </button>
+        </div>
+        <template v-if="additionsOpen">
+          <div class="addition-toolbar">
+            <select v-model="additionScope" aria-label="未脱敏同词范围">
+              <option value="current">本份材料</option><option value="all">全部材料</option>
+            </select>
+            <button v-if="scopedAdditions.length" type="button" class="button small quiet" :disabled="editingLocked"
+              @click="selectAdditions(scopedAdditions, !scopedAdditionsChosen)">{{ scopedAdditionsChosen ? '取消本范围全选' : '全选本范围' }}</button>
+          </div>
+          <p v-if="!scopedAdditions.length" class="muted-empty">本份材料没有同词位置</p>
+          <div v-for="row in scopedAdditions" :key="positionKey(row)" class="candidate-row"
+            :class="{current: located === positionKey(row)}">
+            <label class="candidate-select">
+              <input type="checkbox" :checked="chosenAdditions.has(positionKey(row))" :disabled="editingLocked"
+                @change="selectAdditions([row], ($event.target as HTMLInputElement).checked)">
+              <span class="candidate-info">
+                <span class="occurrence-meta">{{ row.title }} · 第 {{ row.line }} 行</span>
+                <span class="snippet">{{ row.before }}<b>{{ row.original }}</b>{{ row.after }}</span>
+              </span>
+            </label>
+            <button type="button" class="button small quiet candidate-locate" :disabled="locked"
+              @click="locate(row)">定位 ↗</button>
+          </div>
+        </template>
+      </section>
+      <p v-else-if="draft.supplement && suggestions && !suggestions.error && !additionsDismissed && !additions?.length"
+        class="muted-empty">没有未脱敏的同词</p>
     </div>
-    <div v-else-if="!merging && !renaming && !choosingPrimary" class="adjust-results">
-      <p v-if="!visibleRows.length" class="muted-empty">{{ draft.alias ? '没有可添加的位置' : draft.searched ? '没有找到同文位置' : '在原文选词，或查找同文位置' }}</p>
+    <div v-else-if="!merging && !choosingPrimary" class="adjust-results">
+      <p v-if="!visibleRows.length" class="muted-empty">{{ draft.searched ? '没有找到同文位置' : '在原文选词，或查找同文位置' }}</p>
       <div v-for="row in visibleRows" :key="positionKey(row)" class="candidate-row"
         :class="{ checked: draft.chosen.has(positionKey(row)), current: row.materialId === materialId && (located === positionKey(row) || (row.itemId !== null && row.itemId === selected)) }">
         <label class="candidate-select">
@@ -279,7 +418,7 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
           </select>
         </label>
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-        <section v-if="conflict" class="edit-conflicts" aria-label="映射冲突">
+        <section v-if="needsConflictChoice" class="edit-conflicts" aria-label="映射冲突">
           <h3>映射冲突</h3>
           <p>{{ mergePrompt?.message }}</p>
           <div v-for="group in conflictGroups" :key="group.id" class="edit-conflict-target">
@@ -298,16 +437,16 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
                 @click="resolve('selected', group.id)">{{ draft.mode === 'create' ? '绑定到已有映射' : '仅改绑所选位置' }}</button>
             </div>
           </div>
-          <button v-if="conflict.canRetain" class="button small" :disabled="editingLocked"
+          <button v-if="conflict?.canRetain" class="button small" :disabled="editingLocked"
             :aria-pressed="draft.resolution?.mode === 'retain'" @click="resolve('retain')">保留本组，应用范围调整</button>
-          <button v-if="conflict.reason === 'code'" class="button small quiet" :disabled="editingLocked" @click="returnToCode">返回改代号</button>
+          <button v-if="conflict?.reason === 'code'" class="button small quiet" :disabled="editingLocked" @click="returnToCode">返回改代号</button>
         </section>
         <div v-if="previewIssue?.positions" class="conflict-locations">
           <button v-for="row in previewIssue.positions" :key="positionKey(row)" class="button small quiet"
             :disabled="locked" @click="locate(row)">{{ row.title }} · 第 {{ row.line }} 行 · {{ row.original }}</button>
         </div>
         <button v-else-if="draft.issue && !draft.issue.stalePreview" class="button small quiet" @click="emit('issue', draft.issue)">定位冲突</button>
-        <template v-if="preview && affected.length">
+        <template v-if="preview && affected.length && !preview.compact">
           <h3 class="impact-title">影响预览 <span>{{ affected.length }} 份材料 <template v-if="removedCount">· {{ removedCount }} 处旧标注将移除</template></span></h3>
           <p v-if="mergeTarget" class="count">{{ target ? `${target.primary} ${target.code} → ` : '' }}{{ mergeTarget.primary }} {{ mergeTarget.code }}</p>
           <div v-if="mergeTarget && !merging" class="toolbar">

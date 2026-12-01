@@ -1,21 +1,23 @@
 import { computed, ref, shallowRef, watch, type Ref } from 'vue';
-import type { RedactionAPI } from '../electron/contract';
 import type { Change as EngineChange, TargetCodeChoice } from '../engine/workspace-types';
 import { positionKey, prettyError, type Adjustment, type AdjustmentPreviewResult, type Issue, type Occurrence,
   type RangeSuggestion, type Term, type Workspace } from './model';
 
-export type Change = Omit<EngineChange, 'positions' | 'rebindPositions'> & { positions?: Occurrence[]; rebindPositions?: Occurrence[]; term?: Term };
+export type Change = Omit<EngineChange, 'positions' | 'rebindPositions' | 'addPositions'> & {
+  positions?: Occurrence[]; rebindPositions?: Occurrence[]; addPositions?: Occurrence[]; term?: Term;
+};
 
 function positionPayload({ materialId, itemId, start, end }: Occurrence) {
   return { materialId, itemId, start, end };
 }
 
 export function changePayload(change: Change): EngineChange {
-  const { positions, rebindPositions, term, alias, targetCodes, ...details } = change;
+  const { positions, rebindPositions, addPositions, term, alias, targetCodes, ...details } = change;
   return {
     ...details,
     ...(positions ? { positions: positions.map(positionPayload) } : {}),
     ...(rebindPositions ? { rebindPositions: rebindPositions.map(positionPayload) } : {}),
+    ...(addPositions ? { addPositions: addPositions.map(positionPayload) } : {}),
     ...(term ? { term: { original: term.original } } : {}),
     ...(alias ? { alias: { original: alias.original, code: alias.code } } : {}),
     ...(targetCodes ? {targetCodes: {...targetCodes}} : {}),
@@ -23,22 +25,40 @@ export function changePayload(change: Change): EngineChange {
 }
 
 export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Ref<boolean>,
-  run: RedactionAPI['engine'], selectedType: () => string | undefined, clearRange: () => void) {
+  selectedType: () => string | undefined, clearRange: () => void) {
   const api = window.redaction;
   const previewing = ref(false);
-  const suggesting = ref(false);
   const draft = ref<Adjustment | null>(null);
   const draftKey = ref(0);
   const previewReply = shallowRef<{ key: string; scope: string; result: AdjustmentPreviewResult }>();
   const mergeReply = shallowRef<{ key: string; issue: Issue }>();
-  const suggestionReply = shallowRef<{ key: string; rows: RangeSuggestion[]; error?: string }>();
+  const suggestionReply = shallowRef<{
+    key: string; rows: RangeSuggestion[]; unmasked: Occurrence[]; code: string; error?: string;
+  }>();
+  const editVersion = ref(0);
   const suggestionsKey = computed(() => {
     const edit = draft.value?.originalEdit;
-    return edit && edit.value.trim() && edit.value !== edit.base
-      ? JSON.stringify([draftKey.value, workspace.value.revision, edit.value]) : '';
+    return edit && edit.value.trim() && (edit.value !== edit.base || draft.value?.supplement)
+      ? JSON.stringify([draftKey.value, workspace.value.revision, editVersion.value]) : '';
   });
   const visibleSuggestions = computed(() => suggestionsKey.value && suggestionsKey.value === suggestionReply.value?.key
     ? suggestionReply.value : null);
+  const overlapsEdit = (row: Occurrence, edits: Record<string, Occurrence>) => Object.values(edits).some(edit =>
+    row.materialId === edit.materialId && row.start < edit.end && edit.start < row.end);
+  const availableAdditions = computed(() => visibleSuggestions.value?.unmasked.filter(row =>
+    !overlapsEdit(row, draft.value!.edits)) ?? []);
+  const sameWordGroups = computed(() => {
+    const active = draft.value;
+    const edit = active?.originalEdit;
+    if (!active || !edit || edit.value === edit.base) return [];
+    return workspace.value.groups.filter(group => group.id !== active.groupId &&
+      (group.primary === edit.value || group.occurrences.some(row => row.original === edit.value)));
+  });
+  const sameWordTarget = computed(() => {
+    const active = draft.value;
+    if (!active || active.sameWordChoice === 'retain') return;
+    return sameWordGroups.value.find(group => group.id === active.sameWordChoice) ?? sameWordGroups.value[0];
+  });
   const picked = computed(() => draft.value?.rows.filter(row => draft.value!.chosen.has(positionKey(row))) || []);
   function recoveryTerms(values: Record<string, string>): Record<string, Term> {
     return Object.fromEntries(Object.entries(values).filter(([, original]) => original).map(([id, original]) => [id, {original}]));
@@ -54,17 +74,21 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
     if (active.mode === 'primary' && active.recoveryOriginal) {
       return {mode:'primary', groupId:active.groupId, term:{original:active.recoveryOriginal}};
     }
-    if (active.mode === 'rename') {
-      const code = active.code.trim();
-      const saved = workspace.value.groups.find(item => item.id === active.groupId)?.code;
-      return code && code !== saved && `【${code}】` !== saved ? {mode:'rename', groupId:active.groupId, code} : null;
-    }
     if (active.mode === 'edit') {
       const item = workspace.value.groups.find(group => group.id === active.groupId);
       const positions = Object.values(active.edits);
-      if (!item || !positions.length) return null;
-      return { mode: 'editMapping', groupId: active.groupId, positions, code: item.code, primaries, targetCodes,
-        ...(active.resolution ? { resolution: { ...active.resolution } } : {}) };
+      const available = new Set(availableAdditions.value.map(positionKey));
+      const addPositions = active.additions.filter(row => available.has(positionKey(row)));
+      const hasPositions = positions.length > 0 || addPositions.length > 0;
+      const wordChanged = active.originalEdit?.value !== active.originalEdit?.base;
+      const code = sameWordTarget.value ? item?.code : active.code.trim();
+      if (!item || !code || !hasPositions && (wordChanged || code === item.code || `【${code}】` === item.code)) return null;
+      const target = sameWordTarget.value;
+      const resolution = active.resolution ?? (hasPositions && (sameWordGroups.value.length || active.supplement && !wordChanged)
+        ? target ? {mode: 'selected' as const, targetId: target.id} : {mode: 'retain' as const} : null);
+      return { mode: 'editMapping', groupId: active.groupId, positions, code, primaries, targetCodes,
+        ...(addPositions.length ? {addPositions} : {}),
+        ...(resolution ? {resolution: {...resolution}} : {}) };
     }
     if (!picked.value.length || (active.mode === 'bind' && !active.groupId)) return null;
     const mode = active.mode === 'remove' ? active.keep ? 'keep' : 'review' : active.mode;
@@ -72,7 +96,7 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
       mode, positions: picked.value, primaries, targetCodes,
       ...(mode === 'create' ? { type: active.type, code: active.code,
         ...(active.resolution ? { resolution: { ...active.resolution } } : {}) } : {}),
-      ...(mode === 'bind' ? { groupId: active.groupId, ...(active.alias ? {alias: active.alias} : {}) } : {}),
+      ...(mode === 'bind' ? { groupId: active.groupId } : {}),
     };
   });
   const previewKey = computed(() => draftChange.value
@@ -97,7 +121,7 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
   });
   const codeChoiceReply = shallowRef<{ scope: string; choices: TargetCodeChoice[] }>();
   const targetCodeChoices = computed(() => codeChoiceReply.value?.scope === transferScope.value ? codeChoiceReply.value.choices : []);
-  watch(() => [draftKey.value, draft.value?.groupId, draft.value?.resolution?.targetId], (next, previous) => {
+  watch(() => [draftKey.value, draft.value?.groupId, draft.value?.resolution?.targetId, sameWordTarget.value?.id], (next, previous) => {
     if (draft.value && next.some((value, index) => value !== previous[index])) draft.value.targetCodes = {};
   });
 
@@ -106,7 +130,7 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
     draft.value = {
       mode, title: '新建映射', groupId: '', fixedTarget: false, type: selectedType() || 'person',
       code: '', query: '', scope: 'all', rows: [], searchKeys: new Set(), chosen: new Set(), primaries: {}, targetCodes: {}, keep: false,
-      edits: {}, resolution: null,
+      edits: {}, additions: [], sameWordChoice: '', resolution: null,
       error: '', issue: null, searched: false, ...options,
     };
     return draft.value;
@@ -116,9 +140,13 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
     const edit = active?.originalEdit;
     if (!active || !edit || value === edit.value) return;
     edit.value = value;
+    editVersion.value++;
     clearRange();
     edit.manual = {};
     active.edits = {};
+    active.additions = [];
+    active.sameWordChoice = '';
+    active.resolution = null;
     active.chosen.clear();
     active.error = '';
     active.issue = null;
@@ -139,21 +167,36 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
       const active = draft.value;
       const edit = active?.originalEdit;
       if (!active?.groupId || !edit || busy.value || suggestionsKey.value !== key || suggestionReply.value?.key === key) return;
-      suggesting.value = true;
       try {
-        const rows = await run({ op: 'editSuggestions', groupId: active.groupId, text: edit.value,
-          original: edit.base, ...(edit.origin ? { origin: positionPayload(edit.origin) } : {}) });
+        const word = edit.value;
+        const changed = word !== edit.base;
+        const words = new Set([word]);
+        if (!changed && active.supplement === 'group') for (const row of active.rows) words.add(row.original);
+        const [rows, results, code] = await Promise.all([
+          changed ? api.engine({ op: 'editSuggestions', groupId: active.groupId, text: word,
+            original: edit.base, ...(edit.origin ? { origin: positionPayload(edit.origin) } : {}) }) : [],
+          Promise.all([...words].map(text => api.engine({op: 'search', text}))),
+          changed ? api.engine({op: 'suggest', type: active.type, text: word}) : '',
+        ]);
         if (suggestionsKey.value !== key) return;
-        suggestionReply.value = { key, rows };
-        if (edit.origin && rows.length === 1) {
-          const row = rows[0];
+        const visible = new Set(active.rows.map(positionKey));
+        for (const row of rows) {
           const at = positionKey(row.original);
-          if (row.candidates.length === 1 && row.candidates[0].clear && !edit.manual[at]) active.edits[at] = row.candidates[0].position;
+          if (visible.has(at) && row.candidates.length === 1 && row.candidates[0].clear && !edit.manual[at]) {
+            active.edits[at] = row.candidates[0].position;
+          }
         }
+        const found = results.flat().filter(row => words.has(row.original) && !row.conflict && !row.group &&
+          (row.action === null || row.action === 'review'))
+          .sort((a, b) => a.materialId.localeCompare(b.materialId, undefined, {numeric:true}) || a.start - b.start || b.end - a.end);
+        const unmasked: Occurrence[] = [];
+        for (const row of found) {
+          const last = unmasked.at(-1);
+          if (last?.materialId !== row.materialId || last.end <= row.start) unmasked.push(row);
+        }
+        suggestionReply.value = { key, rows, unmasked, code };
       } catch (error) {
-        if (suggestionsKey.value === key) suggestionReply.value = { key, rows: [], error: prettyError(error) };
-      } finally {
-        suggesting.value = false;
+        if (suggestionsKey.value === key) suggestionReply.value = { key, rows: [], unmasked: [], code: '', error: prettyError(error) };
       }
     }, 120);
     onCleanup(() => clearTimeout(timer));
@@ -187,6 +230,7 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
     onCleanup(() => clearTimeout(timer));
   });
 
-  return { draft, draftKey, draftChange, picked, visibleImpact, visibleSuggestions, mergePrompt, previewSources,
-    previewing, suggesting, targetCodeChoices, makeDraft, setOriginal, register };
+  return { draft, draftKey, draftChange, picked, visibleImpact, visibleSuggestions, availableAdditions,
+    sameWordGroups, sameWordTarget, mergePrompt, previewSources,
+    previewing, targetCodeChoices, makeDraft, setOriginal, register };
 }

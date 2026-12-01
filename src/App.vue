@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue';
 import AdjustmentPanel from './components/AdjustmentPanel.vue';
-import AliasPanel from './components/AliasPanel.vue';
 import DocumentReader from './components/DocumentReader.vue';
 import DecisionDialog from './components/DecisionDialog.vue';
 import MaterialSidebar from './components/MaterialSidebar.vue';
@@ -19,7 +18,6 @@ import { positionKey, prettyError, recoveryChoicesComplete, type Adjustment, typ
   type Group, type Issue, type Occurrence, type Span, type ViewOptions, type Workspace } from './model';
 import { indexText } from './positions';
 import type { EngineRequest } from '../electron/contract';
-import type { AliasTarget } from '../engine/workspace-types';
 
 const api = window.redaction;
 const workspace = shallowRef<Workspace>({ documents: [], groups: [], current: null, pending: [], canUndo: false, revision: 0 });
@@ -63,11 +61,16 @@ const overlap = computed(() => {
   return material.value?.items.filter(row => span.start < row.end && row.start < span.end) || [];
 });
 const rangeTarget = computed(() => overlap.value[0]?.id ?? quickItem.value?.id);
+const originalText = computed(() => material.value?.text ?? '');
+const originalIndex = computed(() => indexText(originalText.value));
+const selectedText = computed(() => selection.value
+  ? originalIndex.value.slice(selection.value.start, selection.value.end) : '');
 const readySelection = computed(() => ready.value && (selection.value || quickItem.value));
 const rangeFor = ref<{ materialId: string; id: number } | null>(null);
-const { draft, draftKey, draftChange, picked, visibleImpact, visibleSuggestions, mergePrompt, previewSources,
-  previewing, suggesting, targetCodeChoices, makeDraft, setOriginal, register } =
-  useAdjustmentDraft(workspace, busy, run, () => quickItem.value?.type, () => { rangeFor.value = null; });
+const { draft, draftKey, draftChange, picked, visibleImpact, visibleSuggestions, availableAdditions, sameWordGroups,
+  sameWordTarget, mergePrompt, previewSources,
+  previewing, targetCodeChoices, makeDraft, setOriginal, register } =
+  useAdjustmentDraft(workspace, busy, () => quickItem.value?.type, () => { rangeFor.value = null; });
 const pendingOutput = computed(() => {
   const active = draft.value;
   const id = material.value?.id;
@@ -78,8 +81,10 @@ const pendingOutput = computed(() => {
   if (picked.value.some(row => row.materialId === id)) return true;
   const change = draftChange.value;
   if (!change) return false;
-  if (active.mode === 'edit') return change.positions?.some(row => row.materialId === id) ?? false;
-  if (active.mode !== 'rename' && active.mode !== 'merge') return false;
+  if (change.positions?.some(row => row.materialId === id) || change.addPositions?.some(row => row.materialId === id)) return true;
+  if (active.mode !== 'edit' && active.mode !== 'merge') return false;
+  const code = workspace.value.groups.find(item => item.id === active.groupId)?.code;
+  if (active.mode === 'edit' && (change.code === code || `【${change.code}】` === code)) return false;
   return workspace.value.groups.find(item => item.id === active.groupId)?.occurrences.some(row => row.materialId === id) ?? false;
 });
 const { sourceEdit, sourceDirty, sourceError, revising, discardSourceDialog, confirmSourceDiscard,
@@ -92,6 +97,7 @@ const notice = ref({ text: '', error: false });
 const reader = ref<InstanceType<typeof DocumentReader>>();
 const review = ref<InstanceType<typeof ReviewPanel>>();
 const unavailableDeviceDialog = ref<InstanceType<typeof DecisionDialog>>();
+const syncRangeDialog = ref<InstanceType<typeof DecisionDialog>>();
 const projectDialogs = ref<InstanceType<typeof ProjectDialogs>>();
 const projectBusy = computed(() => projectDialogs.value?.projectBusy ?? false);
 const materialDialog = ref<HTMLDialogElement>();
@@ -100,18 +106,17 @@ const { importDialog, inputText, input, importFilename, openingImport, extractin
   importError, importPreview, previewText, showImport, pickFile, cancelImport, readSimplifiedChinese, clearImport, pasteInstead } =
   useMaterialImport(busy, clearQuick);
 const groupDialog = ref<HTMLDialogElement>();
-const groupDialogKey = ref(0);
 const groupAction = ref<'merge' | 'delete'>('merge');
 const groupDialogId = ref('');
 const group = computed(() => workspace.value.groups.find(item => item.id === groupDialogId.value));
 const groupRows = computed(() => group.value?.occurrences ?? []);
-const aliasGroupId = ref('');
-const aliasGroup = computed(() => workspace.value.groups.find(item => item.id === aliasGroupId.value));
-const targetId = ref('');
+const targetId = computed({
+  get: () => draft.value?.resolution?.targetId ?? '',
+  set: id => { if (draft.value?.mode === 'merge') draft.value.resolution = id ? {mode: 'whole', targetId: id} : null; },
+});
 const groupError = ref('');
 const mergeReferences = computed(() => group.value ? [group.value.primary, ...new Set(group.value.occurrences.map(row => row.original))] : []);
 const mergeTargets = computed(() => workspace.value.groups.filter(candidate => candidate.id !== group.value?.id));
-const mergeTarget = computed(() => mergeTargets.value.find(candidate => candidate.id === targetId.value));
 const groupImpact = computed(() => `影响 ${new Set(groupRows.value.map(row => row.materialId)).size} 份材料、${groupRows.value.length} 处`);
 const evidence = computed(() => material.value?.evidence.find(link => {
   const row = quickItem.value;
@@ -123,7 +128,7 @@ onUnmounted(() => clearTimeout(timer));
 function announce(text = '', error = false, brief = false) {
   clearTimeout(timer);
   notice.value = { text, error };
-  if (brief) timer = setTimeout(() => { notice.value.text = ''; }, 2600);
+  if (brief) timer = setTimeout(() => { notice.value.text = ''; }, 4200);
 }
 
 async function run<R extends EngineRequest>(request: R) {
@@ -142,9 +147,9 @@ function clearQuick() {
   reader.value?.clearHighlight();
 }
 function adopt(result: Workspace, reset = false) {
-  if (reset && aliasGroupId.value) {
-    aliasGroupId.value = '';
+  if (reset) {
     draft.value = null;
+    rangeFor.value = null;
   }
   if (reset || material.value?.id !== result.current?.id) {
     clearQuick();
@@ -341,7 +346,7 @@ async function fromSelection(mode: 'create' | 'bind') {
   const first = await getSelection().catch(error => { announce(prettyError(error), true); return null; });
   if (!first) return;
   const kind = material.value?.items.find(row => row.id === first.itemId)?.type || overlap.value[0]?.type;
-  const active = makeDraft(mode, { title: mode === 'create' ? '新建映射' : '绑定到现有映射',
+  const active = makeDraft(mode, { title: mode === 'create' ? '新建映射' : '并入已有映射',
     type: kind || 'person', query: first.original, targetOriginal: first.original });
   register(active, [first], true);
   clearQuick();
@@ -352,14 +357,6 @@ async function addSelection() {
   try {
     const row = await getSelection();
     if (!row) return;
-    if (active.alias && row.original !== active.alias.original) {
-      active.error = '所选文字与别称不同。';
-      return;
-    }
-    if (alreadyBoundToAlias(active, row)) {
-      active.error = '这处已加入别称。';
-      return;
-    }
     register(active, [row], true);
     active.error = '';
     clearQuick();
@@ -367,17 +364,13 @@ async function addSelection() {
     active.error = prettyError(error);
   }
 }
-function alreadyBoundToAlias(active: Adjustment, row: Occurrence) {
-  return active.alias && row.group === active.groupId && row.replacement === active.alias.code;
-}
 async function searchDraft() {
   const active = draft.value;
   if (!active || busy.value || !active.query.trim()) return;
   active.error = '';
   try {
-    const found = await run({ op: 'search', text: active.query,
+    const rows = await run({ op: 'search', text: active.query,
       materialId: active.scope === 'current' ? material.value?.id : null });
-    const rows = active.alias ? found.filter(row => row.original === active.alias?.original && !alreadyBoundToAlias(active, row)) : found;
     active.rows = active.rows.filter(row => active.chosen.has(positionKey(row)));
     active.searchKeys = new Set(rows.map(positionKey));
     active.searched = true;
@@ -390,13 +383,6 @@ async function searchDraft() {
 async function startRange() {
   if (!material.value || rangeTarget.value === undefined || overlap.value.length > 1) return;
   const id = rangeTarget.value;
-  const item = material.value.items.find(row => row.id === id);
-  const mapping = workspace.value.groups.find(group => group.id === item?.group);
-  const origin = mapping?.occurrences.find(row => row.materialId === material.value?.id && row.itemId === id);
-  if (!selection.value && mapping && origin) {
-    await chooseRange(origin);
-    return;
-  }
   if (!selection.value) {
     rangeFor.value = { materialId: material.value.id, id };
     clicked.value = null;
@@ -417,7 +403,7 @@ async function finishRange(id = rangeFor.value?.id) {
   if (!doc || !span || !row || busy.value || (rangeFor.value && rangeFor.value.materialId !== doc.id)) return;
   const mapping = workspace.value.groups.find(group => group.id === row.group);
   // Keep the original item identity so the engine replaces its range in place.
-  const ix = indexText(doc.text);
+  const ix = originalIndex.value;
   const original = ix.slice(span.start, span.end);
   if (!original.trim()) return;
   const entry: Occurrence = { ...span, materialId: doc.id, title: doc.title, line: ix.lines[span.start]!,
@@ -426,15 +412,29 @@ async function finishRange(id = rangeFor.value?.id) {
   if (mapping) {
     const old = mapping.occurrences.find(item => item.materialId === doc.id && item.itemId === row.id);
     if (!old) return;
-    const active = draft.value?.mode === 'edit' && draft.value.groupId === mapping.id ? draft.value : editMapping(mapping, old);
-    setOriginal(original);
+    const editing = draft.value?.mode === 'edit' && draft.value.groupId === mapping.id;
     const key = positionKey(old);
-    if (positionKey(entry) !== key) {
+    if (!editing) {
+      if (positionKey(entry) === key) { rangeFor.value = null; clearQuick(); return; }
+      const siblings = mapping.occurrences.filter(item => item.original === old.original);
+      const sync = siblings.length > 1 && await syncRangeDialog.value?.ask({
+        title: '也修正其他同词位置？', accept: '查看其他位置', cancel: '只改这处', focusCancel: true,
+      });
+      if (!sync && await applyCompact({mode:'editMapping', groupId:mapping.id, code:mapping.code, positions:[entry]})) return;
+      const active = editMapping(mapping, sync ? undefined : old, siblings, old.original);
+      setOriginal(original);
       active.originalEdit!.manual[key] = entry;
       active.edits[key] = entry;
     } else {
-      delete active.originalEdit!.manual[key];
-      delete active.edits[key];
+      const active = draft.value!;
+      setOriginal(original);
+      if (positionKey(entry) !== key) {
+        active.originalEdit!.manual[key] = entry;
+        active.edits[key] = entry;
+      } else {
+        delete active.originalEdit!.manual[key];
+        delete active.edits[key];
+      }
     }
   } else {
     const active = makeDraft('create', { title: '重选原文位置', type: row.type, query: original });
@@ -447,7 +447,25 @@ async function finishRange(id = rangeFor.value?.id) {
 async function keepSelection() {
   if (busy.value) return;
   const row = await getSelection().catch(error => { announce(prettyError(error), true); return null; });
-  if (row) await commit({ mode: 'keep', positions: [row] });
+  if (row) await keepPosition(row);
+}
+
+async function applyCompact(change: Change) {
+  try {
+    const result = await run({op:'previewAdjustment', change:changePayload(change)});
+    return 'preview' in result && result.preview.compact &&
+      await commit(change, undefined, result.preview.revision);
+  } catch (error) {
+    announce(prettyError(error), true);
+    return false;
+  }
+}
+
+async function keepPosition(row: Occurrence) {
+  if (await applyCompact({mode:'keep', positions:[row]})) return;
+  const active = makeDraft('remove', {title:'不脱敏', groupId:row.group ?? '', keep:true});
+  register(active, [row], true);
+  clearQuick();
 }
 
 async function commit(change: Change, report = (message: string, _issue?: Issue) => announce(message, true), expectedRevision?: number) {
@@ -460,9 +478,10 @@ async function commit(change: Change, report = (message: string, _issue?: Issue)
     }
     adopt(result.view);
     issues.value = [];
+    rangeFor.value = null;
     clearQuick();
     if (result.focus && result.focus.materialId === material.value?.id) await reveal(result.focus.itemId);
-    announce('已应用订正', false, true);
+    announce('已应用订正');
     return true;
   } catch (error) {
     report(prettyError(error));
@@ -480,89 +499,90 @@ async function applyDraft() {
   const result = await commit(change, (message, issue) => { active.error = message; active.issue = issue || null; },
     shown && 'preview' in shown ? shown.preview.revision : undefined);
   if (result) {
-    const destination = active.resolution?.targetId || active.groupId;
+    const destination = change.resolution?.targetId || change.targetId || active.groupId;
     draft.value = null;
-    if (!aliasGroup.value && workspace.value.groups.some(item => item.id === destination)) await review.value?.showGroup(destination);
+    if (active.mode === 'merge') groupDialog.value?.close();
+    if (workspace.value.groups.some(item => item.id === destination)) await review.value?.showGroup(destination);
   }
   else if (draft.value?.issue?.stalePreview) {
     const current = await run({ op: 'view' }).catch(() => null);
     if (current) adopt(current.view);
   }
 }
-function addAlias(alias?: AliasTarget) {
-  const item = aliasGroup.value;
-  if (!item) return;
-  makeDraft('bind', {title: alias ? '添加位置' : '添加别称', groupId: item.id, fixedTarget: true,
-    alias, query: alias?.original || ''});
-  if (alias) void searchDraft();
+function addAlias(item: Group) {
+  clearQuick();
+  makeDraft('bind', {title:'归并其他词', groupId:item.id, fixedTarget:true});
 }
 
-function editMapping(item: Group, origin?: Occurrence, rows = item.occurrences) {
-  const value = origin?.original || rows[0]?.original || item.primary;
-  return makeDraft('edit', { title: origin ? '修正这处标注' : '修正标注范围', groupId: item.id, rows,
+function editMapping(item: Group, origin?: Occurrence, rows = item.occurrences, word = item.primary, supplement?: Adjustment['supplement']) {
+  const value = origin?.original ?? word;
+  clearQuick();
+  return makeDraft('edit', {title: supplement ? '补找未脱敏位置' : '编辑映射', groupId:item.id, rows,
+    type:item.type, code:item.code.slice(1, -1), supplement,
     originalEdit: { base: value, value, origin, manual: {} } });
 }
 
-function openGroupAction(action: 'edit' | 'aliases' | 'merge' | 'delete', item: Group) {
+function openGroupAction(action: 'edit' | 'supplement' | 'merge' | 'delete', item: Group) {
   if (openingMaterial.value) return;
   clearQuick();
-  if (action === 'edit') {
-    makeDraft('rename', {title:'修改代号', groupId:item.id, rows:item.occurrences, code:item.code.slice(1,-1)});
-    return;
-  }
-  if (action === 'aliases') {
-    review.value?.selectGroup(item.id);
-    aliasGroupId.value = item.id;
+  if (action === 'edit' || action === 'supplement') {
+    editMapping(item, undefined, item.occurrences, item.primary, action === 'supplement' ? 'group' : undefined);
     return;
   }
   groupDialogId.value = item.id;
   groupAction.value = action;
-  groupDialogKey.value++;
-  targetId.value = '';
   groupError.value = '';
+  if (action === 'merge') makeDraft('merge', {title:'合并映射', groupId:item.id, rows:item.occurrences});
   void nextTick(() => groupDialog.value?.showModal());
 }
-function termAction(action: 'rebind' | 'removePositions' | 'edit' | 'primary', rows: Occurrence[]) {
-  const item = aliasGroup.value;
-  if (!item) return;
-  const term = rows[0]!;
+function termAction(action: 'rebind' | 'remove' | 'edit' | 'primary' | 'supplement', item: Group, word: string, rows: Occurrence[]) {
+  clearQuick();
   if (action === 'primary') {
-    makeDraft('primary', {title:'设置恢复原词', groupId:item.id, recoveryOriginal:term.original});
+    makeDraft('primary', {title:'设为恢复原词', groupId:item.id, recoveryOriginal:word});
     return;
   }
-  clearQuick();
-  if (action === 'edit') { editMapping(item, undefined, rows); return; }
-  const searchKeys = new Set(rows.map(positionKey));
-  if (action === 'rebind') {
-    makeDraft('bind', {title: '改绑位置', rows, searchKeys, rebindAlias: term.original, targetOriginal: term.original});
-  } else {
-    makeDraft('remove', {title: '移出位置', groupId: item.id, rows, searchKeys});
+  if (action === 'edit' || action === 'supplement') {
+    editMapping(item, undefined, rows, word, action === 'supplement' ? 'word' : undefined);
+    return;
   }
+  const searchKeys = new Set(rows.map(positionKey));
+  const chosen = new Set(searchKeys);
+  if (action === 'rebind') {
+    makeDraft('bind', {title:'拆出或改绑', type:item.type, rows, searchKeys, chosen, rebindAlias:word, targetOriginal:word});
+  } else {
+    makeDraft('remove', {title:'取消此词脱敏', groupId:item.id, rows, searchKeys, chosen});
+  }
+}
+function splitPositions() {
+  const active = draft.value;
+  if (!active?.rebindAlias || !picked.value.length) return;
+  const rows = picked.value;
+  makeDraft('create', {title:'新建映射', type:active.type, rows, chosen:new Set(rows.map(positionKey))});
+}
+async function positionAction(action: 'range' | 'bind' | 'keep', row: Occurrence) {
+  if (busy.value) return;
+  if (action === 'range') return chooseRange(row);
+  if (action === 'keep') return keepPosition(row);
+  const source = workspace.value.groups.find(item => item.id === row.group);
+  const active = makeDraft('bind', {title:'换映射', type:source?.type || 'person',
+    ...(source ? {rebindAlias:row.original} : {}), targetOriginal:row.original});
+  register(active, [row], true);
+  clearQuick();
+}
+function editQuickMapping() {
+  const item = workspace.value.groups.find(group => group.id === quickItem.value?.group);
+  if (item) editMapping(item);
 }
 async function applyGroup(keep = false) {
   if (!group.value) return;
   groupError.value = '';
-  if (groupAction.value === 'merge') {
-    const target = mergeTarget.value;
-    if (!target) return;
-    const source = workspace.value.groups.find(item => item.id === group.value?.id);
-    if (!source) { groupError.value = '源映射已变更，请重新选择。'; return; }
-    makeDraft('merge', {title: '合并映射', groupId: source.id, rows: source.occurrences,
-      resolution: {mode: 'whole', targetId: target.id}});
-    groupDialog.value?.close();
-    return;
-  }
   const change: Change = {mode:'delete', groupId:group.value.id, keep};
   if (await commit(change, message => { groupError.value = message; }, workspace.value.revision)) groupDialog.value?.close();
 }
 
-function chooseMergeTarget() {
-  const active = draft.value;
-  const source = workspace.value.groups.find(item => item.id === active?.groupId);
-  if (!active || !source) return;
-  draft.value = null;
-  openGroupAction('merge', source);
-  targetId.value = active.resolution?.targetId ?? '';
+function closeGroupDialog() {
+  if (draft.value?.mode === 'merge') draft.value = null;
+  groupDialog.value?.close();
 }
 
 async function undo() {
@@ -631,6 +651,7 @@ function showEvidence(link: Evidence) {
             notice.text || '当前材料尚未识别' }}</span>
           <button v-if="scanning === material?.id" class="button small" @click="cancelScan">取消识别</button>
           <button v-else-if="material && !ready && !queued.includes(material.id) && !sourceEdit" class="button small" :disabled="busy" @click="identify()">重新识别</button>
+          <button v-else-if="notice.text === '已应用订正' && workspace.canUndo" class="button small" :disabled="busy" @click="undo">撤销</button>
         </div>
         <div v-if="rangeFor" class="notice">
           <span>请在原文中选出要替换的完整文字。</span>
@@ -664,34 +685,42 @@ function showEvidence(link: Evidence) {
             @cancel-edit="endSourceEdit" @apply-edit="applySourceEdit">
             <template #quick>
               <template v-if="draft && ['create','bind'].includes(draft.mode)">
-                <button class="button small primary" @mousedown.prevent @click="addSelection">加入调整清单</button>
+                <button class="button small primary" @mousedown.prevent @click="addSelection">加入所选位置</button>
               </template>
-              <template v-else>
-                <button class="button small" @mousedown.prevent @click="fromSelection('bind')">绑定到现有映射</button>
-                <button class="button small" @mousedown.prevent @click="fromSelection('create')">新建映射</button>
-                <button v-if="selection ? overlap.length === 1 : quickItem" class="button small" @mousedown.prevent @click="startRange">
-                  {{ (selection ? overlap[0]?.group : quickItem?.group) ? '修正这处标注' : '重选原文' }}
+              <template v-else-if="selection && overlap.length === 1">
+                <button class="button small primary quick-range" @mousedown.prevent @click="startRange">
+                  {{ overlap[0]?.group ? `将『${overlap[0].original}』改为『${selectedText}』` : '重选原文' }}
                 </button>
-                <button v-if="quickItem" class="button small quiet" @mousedown.prevent @click="keepSelection">保留原文</button>
-                <button v-if="evidence" class="button small quiet" @mousedown.prevent @click="showEvidence(evidence)">查看关联依据</button>
+              </template>
+              <template v-else-if="selection && !overlap.length">
+                <button class="button small" @mousedown.prevent @click="fromSelection('create')">新建映射</button>
+                <button class="button small" @mousedown.prevent @click="fromSelection('bind')">并入已有映射</button>
+              </template>
+              <template v-else-if="quickItem">
+                <button class="button small" @mousedown.prevent @click="startRange">改这处</button>
+                <button v-if="quickItem.group" class="button small" @mousedown.prevent @click="editQuickMapping">改映射</button>
+                <template v-else>
+                  <button class="button small" @mousedown.prevent @click="fromSelection('create')">新建映射</button>
+                  <button class="button small" @mousedown.prevent @click="fromSelection('bind')">并入已有映射</button>
+                </template>
+                <button class="button small quiet" @mousedown.prevent @click="keepSelection">保留原文</button>
+                <button v-if="evidence" class="button small quiet" @mousedown.prevent @click="showEvidence(evidence)">查看依据</button>
               </template>
               <button class="button small quiet icon-button" aria-label="关闭快捷操作" @mousedown.prevent @click="clearQuick">×</button>
             </template>
           </DocumentReader>
-          <AdjustmentPanel v-if="draft" :key="draftKey" :draft="draft" :groups="workspace.groups" :material-id="material?.id"
-            :selected="selected" :locked="busy" :previewing="previewing || suggesting" :impact="visibleImpact"
+          <AdjustmentPanel v-if="draft && draft.mode !== 'merge'" :key="draftKey" :draft="draft" :groups="workspace.groups" :material-id="material?.id"
+            :selected="selected" :locked="busy" :previewing="previewing" :impact="visibleImpact"
             :preview-sources="previewSources" :target-code-choices="targetCodeChoices"
             :merge-prompt="mergePrompt" :range-for="rangeFor"
-            :suggestions="visibleSuggestions" @original="setOriginal"
+            :suggestions="visibleSuggestions" :additions="availableAdditions" :same-word-groups="sameWordGroups" :same-word-target="sameWordTarget" @original="setOriginal"
             @cancel="draft = null; rangeFor = null; clearQuick()" @search="searchDraft" @jump="jump($event, true)" @reselect="chooseRange"
-            @issue="locate" @apply="applyDraft" @choose-target="chooseMergeTarget" />
-          <AliasPanel v-if="aliasGroup" v-show="!draft" :key="aliasGroup.id" :group="aliasGroup" :material-id="material?.id" :can-add="!!material"
-            :selected="selected" :locked="busy || !!sourceEdit" @back="aliasGroupId = ''" @jump="jump"
-            @add="addAlias()" @add-positions="addAlias" @term="termAction" />
-          <ReviewPanel v-if="showReview" v-show="!draft && !aliasGroup" ref="review" :material="material" :groups="workspace.groups" :pending="workspace.pending"
+            @issue="locate" @apply="applyDraft" @split="splitPositions" />
+          <ReviewPanel v-if="showReview" v-show="!draft || draft.mode === 'merge'" ref="review" :material="material" :groups="workspace.groups" :pending="workspace.pending"
             :issues="issues" :selected="selected" :locked="(busy && !openingMaterial) || !!sourceEdit" :opening="openingMaterial" :can-undo="workspace.canUndo"
             v-model:category="reviewCategory" :scope="mappingScope" @scope="changeMappingScope" @jump="jump" @issue="locate"
-            @create="makeDraft('create'); clearQuick()" @group="openGroupAction" @undo="undo" />
+            @create="makeDraft('create'); clearQuick()" @group="openGroupAction" @term="termAction"
+            @add-term="addAlias" @position-action="positionAction" @undo="undo" />
         </div>
       </section>
       <RestoreWorkspace v-show="mode === 'restore'" id="restore-panel" role="tabpanel" aria-labelledby="restore-tab"
@@ -701,6 +730,7 @@ function showEvidence(link: Evidence) {
 
   <DecisionDialog ref="discardSourceDialog" />
   <DecisionDialog ref="unavailableDeviceDialog" />
+  <DecisionDialog ref="syncRangeDialog" />
   <ProjectDialogs ref="projectDialogs" :busy="busy" :source-dirty="sourceDirty" :is-import-open="() => !!importDialog?.open"
     @busy="busy = $event" @redact="mode = 'redact'" @adopt="adoptProject" @notice="announce" />
 
@@ -766,21 +796,33 @@ function showEvidence(link: Evidence) {
     </form>
   </dialog>
 
-  <dialog ref="groupDialog" aria-labelledby="group-dialog-title" @cancel.prevent="!busy && groupDialog?.close()">
-    <form v-if="group" class="dialog-form" @submit.prevent="applyGroup()">
+  <dialog ref="groupDialog" :class="{'merge-dialog': groupAction === 'merge'}"
+    :aria-label="groupAction === 'merge' ? '合并映射' : '取消脱敏'" @cancel.prevent="!busy && closeGroupDialog()">
+    <AdjustmentPanel v-if="group && groupAction === 'merge' && draft?.mode === 'merge'" :key="draftKey"
+      :draft="draft" :groups="workspace.groups" :material-id="material?.id" :selected="selected" :locked="busy"
+      :previewing="previewing" :impact="visibleImpact" :preview-sources="previewSources" :target-code-choices="targetCodeChoices"
+      :merge-prompt="null" :range-for="null" :suggestions="null" @apply="applyDraft" @cancel="closeGroupDialog"
+      @jump="jump($event, true)" @issue="locate">
+      <template #merge-target>
+        <div class="merge-target">
+          <div class="group-preview"><strong>{{ group.primary }}</strong> → {{ group.code }}<span>{{ groupImpact }}</span></div>
+          <MappingTargetPicker v-model="targetId" :groups="mergeTargets" :references="mergeReferences"
+            :disabled="busy && !previewing" autofocus />
+        </div>
+      </template>
+    </AdjustmentPanel>
+    <form v-else-if="group && groupAction === 'delete'" class="dialog-form" @submit.prevent="applyGroup()">
       <div class="dialog-heading">
-        <h2 id="group-dialog-title">{{ groupAction === 'merge' ? '合并映射' : '删除映射' }}</h2>
+        <h2>取消脱敏</h2>
         <button type="button" class="button quiet small close-dialog" aria-label="关闭映射操作" :disabled="busy" @click="groupDialog?.close()">×</button>
       </div>
       <div class="group-preview"><strong>{{ group.primary }}</strong> → {{ group.code }}<span v-if="groupRows.length">{{ groupImpact }}</span></div>
-      <MappingTargetPicker v-if="groupAction === 'merge'" :key="groupDialogKey" v-model="targetId" :groups="mergeTargets"
-        :references="mergeReferences" :disabled="busy" autofocus />
       <p v-if="groupError" class="form-error" role="alert">{{ groupError }}</p>
       <div class="dialog-actions">
         <button type="button" class="button" :disabled="busy" @click="groupDialog?.close()">取消</button>
-        <button v-if="groupAction === 'delete' && groupRows.length" type="button" class="button" :disabled="busy" @click="applyGroup(true)">{{ groupRows.length }} 处保留原文</button>
-        <button class="button primary" :disabled="busy || (groupAction === 'merge' && !mergeTarget)">
-          {{ groupAction === 'merge' ? '查看合并' : groupRows.length ? `${groupRows.length} 处转待核` : '确认删除' }}
+        <button v-if="groupRows.length" type="button" class="button" :disabled="busy" @click="applyGroup(true)">保留原文</button>
+        <button class="button primary" :disabled="busy">
+          {{ groupRows.length ? '标为待核' : '确认' }}
         </button>
       </div>
     </form>

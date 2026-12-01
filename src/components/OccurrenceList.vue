@@ -8,9 +8,15 @@ const props = defineProps<{
   rows: Occurrence[]; currentIndex?: number; grouped?: boolean; disabled: boolean;
 }>();
 const emit = defineEmits<{ locate: [row: Occurrence] }>();
+const slots = defineSlots<{
+  default?: () => unknown;
+  detail?: (props: {row: Occurrence}) => unknown;
+  active?: (props: {row: Occurrence}) => unknown;
+}>();
 
 const rowHeight = 62;
 const headingHeight = 34;
+const actionsHeight = 34;
 const scroller = ref<HTMLElement>();
 const scrollTop = ref(0);
 const viewport = ref(0);
@@ -33,7 +39,10 @@ const entries = computed<Entry[]>(() => {
 const offsets = computed(() => {
   if (entries.value.length <= 80) return null;
   const result = [0];
-  for (const entry of entries.value) result.push(result[result.length - 1] + ('row' in entry ? rowHeight : headingHeight));
+  for (const entry of entries.value) {
+    const height = 'row' in entry ? rowHeight + (slots.active && entry.index === props.currentIndex ? actionsHeight : 0) : headingHeight;
+    result.push(result[result.length - 1] + height);
+  }
   return result;
 });
 
@@ -77,12 +86,17 @@ async function revealCurrent() {
     pane.querySelector('.occurrence.current')?.scrollIntoView({block: 'nearest'});
     return;
   }
-  const top = edges[index];
-  const bottom = edges[index + 1];
+  const offset = groupedIndex(index);
+  if (offset < 0) return;
+  const top = edges[offset];
+  const bottom = edges[offset + 1];
   if (top < pane.scrollTop) pane.scrollTop = top;
   else if (bottom > pane.scrollTop + pane.clientHeight) pane.scrollTop = bottom - pane.clientHeight + 8;
   readScroll();
   await nextTick();
+}
+function groupedIndex(index: number) {
+  return props.grouped ? entries.value.findIndex(entry => 'row' in entry && entry.index === index) : index;
 }
 
 defineExpose({resetScroll, revealCurrent});
@@ -95,10 +109,13 @@ defineExpose({resetScroll, revealCurrent});
     <slot v-if="!rows.length" />
     <div v-if="visible.before" aria-hidden="true" :style="{height: visible.before + 'px'}"></div>
     <template v-for="entry in visible.rows" :key="entry.key">
-      <OccurrenceRow v-if="'row' in entry" :row="entry.row" :show-title="!grouped" :current="entry.index === currentIndex"
-        :disabled="disabled" @locate="emit('locate', $event)">
-        <slot name="detail" :row="entry.row" />
-      </OccurrenceRow>
+      <template v-if="'row' in entry">
+        <OccurrenceRow :row="entry.row" :show-title="!grouped" :current="entry.index === currentIndex"
+          :disabled="disabled" @locate="emit('locate', $event)">
+          <slot name="detail" :row="entry.row" />
+        </OccurrenceRow>
+        <slot v-if="entry.index === currentIndex" name="active" :row="entry.row" />
+      </template>
       <h3 v-else class="project-result-heading">
         <span :title="entry.title">{{ entry.title }}</span><span class="count">{{ entry.count }} 处</span>
       </h3>
