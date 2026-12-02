@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import type { TargetCodeChoice } from '../../engine/workspace-types';
 import MappingTargetPicker from './MappingTargetPicker.vue';
 import RecoveryChoice from './RecoveryChoice.vue';
@@ -12,7 +12,7 @@ const props = defineProps<{
   targetCodeChoices: TargetCodeChoice[];
   mergePrompt: Issue | null; rangeFor: { materialId: string; id: number } | null;
   suggestions: { rows: RangeSuggestion[]; code: string; error?: string } | null;
-  additions?: Occurrence[]; sameWordGroups?: Group[]; sameWordTarget?: Group;
+  additions?: Occurrence[]; sameWordGroups?: Group[]; sameWordTarget?: Group; editTargetId?: string;
 }>();
 const emit = defineEmits<{
   cancel: []; search: []; apply: []; split: [];
@@ -94,6 +94,7 @@ const allAdditionsChosen = computed(() => !!props.additions?.length && props.add
 const scopedAdditionsChosen = computed(() => !!scopedAdditions.value.length && scopedAdditions.value.every(row =>
   chosenAdditions.value.has(positionKey(row))));
 watch(() => props.additions, rows => {
+  if (!props.suggestions || props.suggestions.error) return;
   const available = new Set(rows?.map(positionKey));
   props.draft.additions = props.draft.additions.filter(row => available.has(positionKey(row)));
 });
@@ -120,7 +121,8 @@ const editCount = computed(() => Object.keys(props.draft.edits).length);
 const conflict = computed(() => props.mergePrompt?.merge);
 const conflictGroups = computed(() => props.groups.filter(group => conflict.value?.groups.includes(group.id)));
 const needsConflictChoice = computed(() => conflict.value && (conflict.value.reason !== 'value' || !!previewIssue.value?.merge));
-const mergeTarget = computed(() => props.groups.find(group => group.id === props.draft.resolution?.targetId));
+const mergeTarget = computed(() => props.groups.find(group =>
+  group.id === (editing.value ? props.editTargetId : props.draft.resolution?.targetId)));
 function occupiedCodes(group: Group) {
   return conflict.value?.occupants?.filter(item => item.groupId === group.id) ?? [];
 }
@@ -130,7 +132,8 @@ function locateCode(group: Group, code?: string) {
 }
 function returnToCode() {
   props.draft.resolution = null;
-  codeInput.value?.focus();
+  if (props.sameWordTarget) props.draft.sameWordChoice = 'retain';
+  void nextTick(() => codeInput.value?.focus());
 }
 const mergeOptions = computed(() => new Map(conflict.value?.options.map(option => [option.groupId, option])));
 const editRows = computed(() => {
@@ -180,9 +183,9 @@ const editSummary = computed(() => {
   if (!editing.value) return '';
   if (props.draft.resolution?.mode === 'whole') return `合并本组 ${props.draft.rows.length} 处${preview.value ? `至「${preview.value.primary}」` : ''}`;
   return [
-    editCount.value ? `${props.sameWordTarget ? '并入' : '改范围'} ${editCount.value} 处` : '',
+    editCount.value ? `${mergeTarget.value ? `并入${mergeTarget.value.code}` : '改范围'} ${editCount.value} 处` : '',
     props.draft.additions.length ? `纳入 ${props.draft.additions.length} 处` : '',
-    !props.sameWordTarget && props.draft.code.trim() && codeText(props.draft.code.trim()) !== codeText(target.value?.code ?? '')
+    !mergeTarget.value && props.draft.code.trim() && codeText(props.draft.code.trim()) !== codeText(target.value?.code ?? '')
       ? `改用【${codeText(props.draft.code.trim())}】` : '',
   ].filter(Boolean).join(' · ');
 });
@@ -200,6 +203,7 @@ function toggleResults(event: Event) {
 }
 
 function toggleEdit(key: string, candidate: RangeCandidate, checked: boolean) {
+  props.draft.originalEdit?.chosenByUser.add(key);
   if (checked) props.draft.edits[key] = candidate.position;
   else delete props.draft.edits[key];
 }
@@ -217,6 +221,7 @@ function takeFrom(row?: Occurrence) {
 
 function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
   const previous = props.draft.resolution;
+  if (mode === 'retain' && props.sameWordTarget) props.draft.sameWordChoice = 'retain';
   props.draft.resolution = previous?.mode === mode && previous.targetId === targetId ? null : { mode, targetId };
 }
 </script>
@@ -238,7 +243,8 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
           <textarea id="mapping-original" ref="originalInput" v-model="originalWord" rows="1"
             :disabled="editingLocked || !editRows.length"></textarea>
         </div>
-        <fieldset v-if="sameWordTarget" class="same-word-choice">
+        <p v-if="draft.resolution?.targetId && mergeTarget" class="adjust-target">并入{{ mergeTarget.code }}</p>
+        <fieldset v-else-if="sameWordTarget && !draft.resolution" v-show="previewIssue?.merge?.reason !== 'range'" class="same-word-choice">
           <legend>已有同词映射</legend>
           <label v-for="group in sameWordGroups" :key="group.id">
             <input type="radio" name="same-word-mapping" :checked="sameWordTarget?.id === group.id" :disabled="editingLocked"

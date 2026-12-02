@@ -25,7 +25,7 @@ export function recoveryChoicesComplete(sources: AdjustmentPreview['sources'], c
 }
 export type RangeCandidate = { position: Occurrence; clear: boolean; overlap: boolean };
 export type RangeSuggestion = { original: Occurrence; candidates: RangeCandidate[] };
-export type OriginalEdit = { base: string; value: string; origin?: Occurrence; manual: Record<string, Occurrence> };
+export type OriginalEdit = { base: string; value: string; origin?: Occurrence; manual: Record<string, Occurrence>; chosenByUser: Set<string> };
 declare global { interface Window { redaction: RedactionAPI } }
 
 export function categoryColor(kind: string) {

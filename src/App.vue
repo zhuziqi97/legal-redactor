@@ -519,7 +519,7 @@ function editMapping(item: Group, origin?: Occurrence, rows = item.occurrences, 
   clearQuick();
   return makeDraft('edit', {title: supplement ? '补找未脱敏位置' : '编辑映射', groupId:item.id, rows,
     type:item.type, code:item.code.slice(1, -1), supplement,
-    originalEdit: { base: value, value, origin, manual: {} } });
+    originalEdit: { base: value, value, origin, manual: {}, chosenByUser: new Set() } });
 }
 
 function openGroupAction(action: 'edit' | 'supplement' | 'merge' | 'delete', item: Group) {
@@ -713,7 +713,8 @@ function showEvidence(link: Evidence) {
             :selected="selected" :locked="busy" :previewing="previewing" :impact="visibleImpact"
             :preview-sources="previewSources" :target-code-choices="targetCodeChoices"
             :merge-prompt="mergePrompt" :range-for="rangeFor"
-            :suggestions="visibleSuggestions" :additions="availableAdditions" :same-word-groups="sameWordGroups" :same-word-target="sameWordTarget" @original="setOriginal"
+            :suggestions="visibleSuggestions" :additions="availableAdditions" :same-word-groups="sameWordGroups"
+            :same-word-target="sameWordTarget" :edit-target-id="draftChange?.resolution?.targetId" @original="setOriginal"
             @cancel="draft = null; rangeFor = null; clearQuick()" @search="searchDraft" @jump="jump($event, true)" @reselect="chooseRange"
             @issue="locate" @apply="applyDraft" @split="splitPositions" />
           <ReviewPanel v-if="showReview" v-show="!draft || draft.mode === 'merge'" ref="review" :material="material" :groups="workspace.groups" :pending="workspace.pending"

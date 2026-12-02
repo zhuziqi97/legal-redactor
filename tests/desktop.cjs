@@ -853,10 +853,10 @@ test('映射内展开和筛选词条，跨材料补位置沿用实际代号', as
   assert.equal(await term.count(), 0);
 });
 
-async function openMappingEditProject(t, {sameWord = false, repeated = false} = {}) {
+async function openMappingEditProject(t, {sameWord = false, repeated = false, rangeConflict = false, background = false} = {}) {
   const {writeProject} = require('../build/project-file.cjs');
   const {runWorkspace} = await import('../build/engine/workspace.js');
-  const project = await open(t, {provider:'cpu', model:false});
+  const project = await open(t, {provider:'cpu', model:background, mode:background ? 'hold' : 'ok'});
   const {app, page, directory} = project;
   const state = {materials:[], groups:{}, activeId:null, undo:null, revision:0};
   const run = request => runWorkspace(state, request);
@@ -867,10 +867,15 @@ async function openMappingEditProject(t, {sameWord = false, repeated = false} = 
   await addFixture('原笔录', repeated ? '备注：子申博元到场。\n复核：子申博元已签收。' : '备注：子申博元到场。');
   const old = await run({op:'search', text:'子申博元'});
   await run({op:'apply', change:{mode:'create', type:'person', code:'人员4', positions:old}});
+  if (rangeConflict) {
+    const positions = await run({op:'search', text:'到场'});
+    await run({op:'apply', change:{mode:'create', type:'person', code:'邻接1', positions}});
+  }
   await addFixture('补充笔录', '核对申博元的材料。\n请申博元签收。');
   if (sameWord) {
-    await addFixture('已有同名材料', '报名人：申博元。');
-    const positions = await run({op:'search', text:'申博元', materialId:state.activeId});
+    const name = rangeConflict ? '申博元到场' : '申博元';
+    await addFixture('已有同名材料', `报名人：${name}。`);
+    const positions = await run({op:'search', text:name, materialId:state.activeId});
     await run({op:'apply', change:{mode:'create', type:'person', code:'申某1', positions}});
   }
   state.activeId = '1';
@@ -883,8 +888,51 @@ async function openMappingEditProject(t, {sameWord = false, repeated = false} = 
   const mappings = page.getByRole('region', {name:'映射清单'});
   const original = channel(mappings, '子申博元 → 【人员4】');
   await original.waitFor();
-  return {page, original, mappings, editor:page.getByRole('region', {name:'编辑映射'})};
+  return {...project, original, mappings, editor:page.getByRole('region', {name:'编辑映射'})};
 }
+
+test('后台识别刷新后保留手动取消的范围和已勾选的补录', async t => {
+  const project = await openMappingEditProject(t, {background:true, repeated:true});
+  const {page, original, editor, behavior} = project;
+  await add(page, '待识别笔录', '经确认，工作人员已经核对清单并按通知完成交接。\n联系电话：13800138000');
+  await waitForOp(project, 'predict:cpu');
+  await original.dblclick();
+  await editor.getByLabel('原词', {exact:true}).fill('申博元');
+  const ranges = editor.locator('.mapping-edit-row input');
+  await ranges.last().uncheck();
+  const extra = editor.getByRole('region', {name:'未脱敏同词'});
+  await channel(extra, '全部纳入').click();
+  await extra.getByText('2 / 2 处').waitFor();
+  await writeFile(behavior, 'ok');
+  await output(page).getByText(/【电话/u).first().waitFor();
+  await extra.getByText('2 / 2 处').waitFor();
+  assert.equal(await ranges.last().isChecked(), false);
+  await channel(editor, '保存').click();
+  await page.locator('#redact-panel').getByText('已应用订正').waitFor();
+  await page.locator('.material-row').filter({hasText:'原笔录'}).click();
+  assert.match(await output(page).innerText(), /子【人员4】到场.*子?【人员4】已签收/su);
+  assert.match(await output(page).innerText(), /复核：【人员4】已签收/u);
+  await page.locator('.material-row').filter({hasText:'补充笔录'}).click();
+  assert.equal(await output(page).getByText('【人员4】', {exact:true}).count(), 2);
+});
+
+test('范围冲突选择另一目标后，表单和实际保存沿用该目标', async t => {
+  const {page, original, editor} = await openMappingEditProject(t, {sameWord:true, rangeConflict:true});
+  await original.dblclick();
+  await editor.getByLabel('原词', {exact:true}).fill('申博元到场');
+  const defaultTarget = editor.getByRole('radio', {name:'直接并入【申某1】'});
+  assert.equal(await defaultTarget.isChecked(), true);
+  await editor.locator('.mapping-edit-row input').check();
+  const choose = channel(editor, '仅改绑所选位置');
+  await choose.waitFor();
+  assert.equal(await defaultTarget.isVisible(), false);
+  await choose.click();
+  await editor.getByText('并入【邻接1】', {exact:true}).waitFor();
+  assert.equal(await defaultTarget.count(), 0);
+  await channel(editor, '确认改绑').click();
+  await output(page).getByText('【邻接1】', {exact:true}).waitFor();
+  assert.equal(await output(page).getByText('【申某1】', {exact:true}).count(), 0);
+});
 
 test('统一编辑自动勾选原位置，采纳还原代号，并原子撤销跨材料纳入', async t => {
   const {page, original, editor} = await openMappingEditProject(t);

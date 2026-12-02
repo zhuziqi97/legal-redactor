@@ -75,13 +75,14 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
       return {mode:'primary', groupId:active.groupId, term:{original:active.recoveryOriginal}};
     }
     if (active.mode === 'edit') {
+      if (suggestionsKey.value && (!visibleSuggestions.value || visibleSuggestions.value.error)) return null;
       const item = workspace.value.groups.find(group => group.id === active.groupId);
       const positions = Object.values(active.edits);
       const available = new Set(availableAdditions.value.map(positionKey));
       const addPositions = active.additions.filter(row => available.has(positionKey(row)));
       const hasPositions = positions.length > 0 || addPositions.length > 0;
       const wordChanged = active.originalEdit?.value !== active.originalEdit?.base;
-      const code = sameWordTarget.value ? item?.code : active.code.trim();
+      const code = sameWordTarget.value && active.resolution?.mode !== 'retain' ? item?.code : active.code.trim();
       if (!item || !code || !hasPositions && (wordChanged || code === item.code || `【${code}】` === item.code)) return null;
       const target = sameWordTarget.value;
       const resolution = active.resolution ?? (hasPositions && (sameWordGroups.value.length || active.supplement && !wordChanged)
@@ -143,6 +144,7 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
     editVersion.value++;
     clearRange();
     edit.manual = {};
+    edit.chosenByUser.clear();
     active.edits = {};
     active.additions = [];
     active.sameWordChoice = '';
@@ -172,28 +174,27 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
         const changed = word !== edit.base;
         const words = new Set([word]);
         if (!changed && active.supplement === 'group') for (const row of active.rows) words.add(row.original);
-        const [rows, results, code] = await Promise.all([
+        const [rows, unmasked, code] = await Promise.all([
           changed ? api.engine({ op: 'editSuggestions', groupId: active.groupId, text: word,
             original: edit.base, ...(edit.origin ? { origin: positionPayload(edit.origin) } : {}) }) : [],
-          Promise.all([...words].map(text => api.engine({op: 'search', text}))),
+          api.engine({op: 'searchUnmasked', words: [...words]}),
           changed ? api.engine({op: 'suggest', type: active.type, text: word}) : '',
         ]);
         if (suggestionsKey.value !== key) return;
         const visible = new Set(active.rows.map(positionKey));
+        const edits: Record<string, Occurrence> = {};
         for (const row of rows) {
           const at = positionKey(row.original);
-          if (visible.has(at) && row.candidates.length === 1 && row.candidates[0].clear && !edit.manual[at]) {
-            active.edits[at] = row.candidates[0].position;
+          if (!visible.has(at)) continue;
+          if (edit.chosenByUser.has(at) || edit.manual[at]) {
+            const chosen = active.edits[at];
+            if (chosen && [edit.manual[at], ...row.candidates.map(item => item.position)].some(position =>
+              position && positionKey(position) === positionKey(chosen))) edits[at] = chosen;
+          } else if (row.candidates.length === 1 && row.candidates[0].clear) {
+            edits[at] = row.candidates[0].position;
           }
         }
-        const found = results.flat().filter(row => words.has(row.original) && !row.conflict && !row.group &&
-          (row.action === null || row.action === 'review'))
-          .sort((a, b) => a.materialId.localeCompare(b.materialId, undefined, {numeric:true}) || a.start - b.start || b.end - a.end);
-        const unmasked: Occurrence[] = [];
-        for (const row of found) {
-          const last = unmasked.at(-1);
-          if (last?.materialId !== row.materialId || last.end <= row.start) unmasked.push(row);
-        }
+        active.edits = edits;
         suggestionReply.value = { key, rows, unmasked, code };
       } catch (error) {
         if (suggestionsKey.value === key) suggestionReply.value = { key, rows: [], unmasked: [], code: '', error: prettyError(error) };
