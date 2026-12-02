@@ -821,6 +821,7 @@ test('映射内展开和筛选词条，跨材料补位置沿用实际代号', as
   await channel(term, '补找未脱敏位置').click();
   await channel(adjust, '全部纳入').click();
   const locate = channel(adjust, '第 1 行 · 定位原文');
+  await adjust.locator('summary.impact-title').click();
   await locate.waitFor();
   assert.deepEqual(await adjust.locator('.impact-entry dd').allTextContents(), ['小宁', '【张某1-曾用名1】']);
   await locate.click();
@@ -922,8 +923,19 @@ test('统一编辑自动勾选原位置，采纳还原代号，并原子撤销�
   await channel(editor, '改用【申某1】').click();
   await extra.getByText('0 / 2 处').waitFor();
   await channel(extra, '全部纳入').click();
-  await editor.getByText('影响预览').waitFor();
+  const impact = editor.locator('summary.impact-title');
+  await impact.waitFor();
+  assert.match(await impact.innerText(), /2 份 · 3 处/u);
+  assert.equal(await editor.locator('.impact-entry').first().isVisible(), false);
+  await impact.click();
   await editor.locator('.impact-entry').nth(2).waitFor();
+  const entries = editor.getByRole('region', {name:'影响明细'});
+  assert.equal(await entries.evaluate(region => {
+    region.scrollTop = region.scrollHeight;
+    return region.clientHeight <= 220 && region.scrollTop > 0;
+  }), true);
+  await impact.click();
+  assert.equal(await editor.locator('.impact-entry').first().isVisible(), false);
   await channel(editor, '保存').click();
   await output(page).getByText('【申某1】', {exact:true}).last().waitFor();
   assert.equal(await output(page).getByText('【申某1】', {exact:true}).count(), 2);

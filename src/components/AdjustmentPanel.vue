@@ -153,6 +153,7 @@ const resultCount = computed(() => props.draft.searchKeys.size);
 const checkedResults = computed(() => [...props.draft.searchKeys].filter(key => props.draft.chosen.has(key)).length);
 const allSelected = computed(() => resultCount.value > 0 && checkedResults.value === resultCount.value);
 const affected = computed(() => preview.value?.materials || []);
+const affectedCount = computed(() => affected.value.reduce((total, doc) => total + doc.changes.length, 0));
 const removedCount = computed(() => affected.value.reduce((total, doc) => total + doc.removedCount, 0));
 const restoredCount = computed(() => affected.value.reduce((total, doc) => total + doc.restoredCount, 0));
 const destination = computed(() => {
@@ -447,25 +448,31 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
         </div>
         <button v-else-if="draft.issue && !draft.issue.stalePreview" class="button small quiet" @click="emit('issue', draft.issue)">定位冲突</button>
         <template v-if="preview && affected.length && !preview.compact">
-          <h3 class="impact-title">影响预览 <span>{{ affected.length }} 份材料 <template v-if="removedCount">· {{ removedCount }} 处旧标注将移除</template></span></h3>
           <p v-if="mergeTarget" class="count">{{ target ? `${target.primary} ${target.code} → ` : '' }}{{ mergeTarget.primary }} {{ mergeTarget.code }}</p>
           <div v-if="mergeTarget && !merging" class="toolbar">
             <button v-if="draft.resolution?.mode === 'whole' && !wordChanged" class="button small quiet" :disabled="locked"
               @click="draft.resolution = null">选择要改绑的位置</button>
             <button class="button small quiet" :disabled="locked" @click="returnToCode">返回改代号</button>
           </div>
-          <p v-if="restoredCount" class="impact-restored-count">{{ restoredCount }} 段原文将恢复显示</p>
-          <section v-for="doc in affected" :key="doc.materialId" class="impact-material">
-            <h4>{{ doc.title }}</h4>
-            <article v-for="change in doc.changes" :key="change.start" class="impact-entry">
-              <button type="button" class="button small quiet impact-locate" :disabled="locked"
-                @click="emit('jump', { materialId: doc.materialId, itemId: null, start: change.start, end: change.end })">第 {{ change.line }} 行 · 定位原文</button>
-              <dl>
-                <dt>改前</dt><dd>{{ change.before }}</dd>
-                <dt>改后</dt><dd><template v-for="(part, index) in change.after" :key="index"><mark v-if="part.restored" title="恢复显示的原文">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></dd>
-              </dl>
-            </article>
-          </section>
+          <details class="impact-details" :open="merging">
+            <summary class="impact-title">影响预览 <span>{{ affected.length }} 份 · {{ affectedCount }} 处</span>
+              <span v-if="restoredCount" class="impact-warning">· {{ restoredCount }} 段恢复原文</span>
+            </summary>
+            <p v-if="removedCount" class="impact-restored-count">{{ removedCount }} 处旧标注将移除</p>
+            <div class="impact-entries" role="region" aria-label="影响明细" tabindex="0">
+              <section v-for="doc in affected" :key="doc.materialId" class="impact-material">
+                <h4>{{ doc.title }}</h4>
+                <article v-for="change in doc.changes" :key="change.start" class="impact-entry">
+                  <button type="button" class="button small quiet impact-locate" :disabled="locked"
+                    @click="emit('jump', { materialId: doc.materialId, itemId: null, start: change.start, end: change.end })">第 {{ change.line }} 行 · 定位原文</button>
+                  <dl>
+                    <dt>改前</dt><dd>{{ change.before }}</dd>
+                    <dt>改后</dt><dd><template v-for="(part, index) in change.after" :key="index"><mark v-if="part.restored" title="恢复显示的原文">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></dd>
+                  </dl>
+                </article>
+              </section>
+            </div>
+          </details>
         </template>
         <p v-else-if="!preview && !error && !previewIssue && previewing"
           class="impact-wait" role="status">正在更新影响预览…</p>
