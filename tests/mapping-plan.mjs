@@ -34,6 +34,18 @@ test('批量补找跳过遮盖和部分重叠，保留待核及未标注的最�
   assert.equal(found[0].start, pending.start);
 });
 
+test('已选的并入目标失效时，预览和提交都要求重新确认', async () => {
+  const w = workspace();
+  const before = await w.add('姓名：张甲\n姓名：李乙');
+  const source = before.groups.find(group => group.primary === '张甲');
+  const target = before.groups.find(group => group.primary === '李乙');
+  const change = {mode:'editMapping', groupId:source.id, code:source.code,
+    positions:source.occurrences, resolution:{mode:'selected', targetId:target.id}};
+  assert.equal((await w.preview(change)).issue.staleResolution, true);
+  assert.equal((await w.apply(change)).issue.staleResolution, true);
+  assert.deepEqual((await w.run({op:'view'})).view, before);
+});
+
 test('给已有别称补绑位置时，预览和确认都复用别称代号', async () => {
   const w = workspace();
   const first = await w.add('被询问人：张甲\n问：你以前叫什么？\n答：我以前叫小宁。');

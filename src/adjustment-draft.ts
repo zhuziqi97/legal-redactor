@@ -104,13 +104,19 @@ export function useAdjustmentDraft(workspace: Readonly<Ref<Workspace>>, busy: Re
     ? JSON.stringify([draftKey.value, workspace.value.revision, changePayload(draftChange.value)]) : '');
   const visibleImpact = computed(() => previewKey.value && previewKey.value === previewReply.value?.key
     ? previewReply.value.result : null);
-  const mergeKey = computed(() => {
+  const conflictSelection = computed(() => {
     if (!draft.value || !['edit', 'create'].includes(draft.value.mode) || !draftChange.value) return '';
     const { resolution: _resolution, rebindPositions: _rebind, primaries: _primaries, targetCodes: _codes, ...selection } = changePayload(draftChange.value);
-    return JSON.stringify([draftKey.value, workspace.value.revision, selection]);
+    return JSON.stringify([draftKey.value, selection]);
   });
+  const mergeKey = computed(() => conflictSelection.value ? JSON.stringify([workspace.value.revision, conflictSelection.value]) : '');
   const mergePrompt = computed(() => mergeKey.value === mergeReply.value?.key ? mergeReply.value.issue : null);
-  watch(mergeKey, () => { if (draft.value) draft.value.resolution = null; });
+  let lastConflictSelection = '';
+  watch(conflictSelection, selection => {
+    if (!selection) return;
+    if (lastConflictSelection && selection !== lastConflictSelection && draft.value) draft.value.resolution = null;
+    lastConflictSelection = selection;
+  });
   const transferScope = computed(() => {
     if (!draftChange.value) return '';
     const {primaries: _primaries, targetCodes: _codes, ...choice} = changePayload(draftChange.value);

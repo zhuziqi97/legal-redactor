@@ -916,8 +916,11 @@ test('后台识别刷新后保留手动取消的范围和已勾选的补录', as
   assert.equal(await output(page).getByText('【人员4】', {exact:true}).count(), 2);
 });
 
-test('范围冲突选择另一目标后，表单和实际保存沿用该目标', async t => {
-  const {page, original, editor} = await openMappingEditProject(t, {sameWord:true, rangeConflict:true});
+test('范围冲突选择另一目标后，后台刷新和保存均沿用该目标', async t => {
+  const project = await openMappingEditProject(t, {sameWord:true, rangeConflict:true, background:true});
+  const {page, original, editor, behavior} = project;
+  await add(page, '待识别笔录', '经确认，工作人员已经核对清单并按通知完成交接。\n联系电话：13800138000');
+  await waitForOp(project, 'predict:cpu');
   await original.dblclick();
   await editor.getByLabel('原词', {exact:true}).fill('申博元到场');
   const defaultTarget = editor.getByRole('radio', {name:'直接并入【申某1】'});
@@ -929,7 +932,11 @@ test('范围冲突选择另一目标后，表单和实际保存沿用该目标',
   await choose.click();
   await editor.getByText('并入【邻接1】', {exact:true}).waitFor();
   assert.equal(await defaultTarget.count(), 0);
+  await writeFile(behavior, 'ok');
+  await output(page).getByText(/【电话/u).first().waitFor();
   await channel(editor, '确认改绑').click();
+  await page.locator('#redact-panel').getByText('已应用订正').waitFor();
+  await page.locator('.material-row').filter({hasText:'原笔录'}).click();
   await output(page).getByText('【邻接1】', {exact:true}).waitFor();
   assert.equal(await output(page).getByText('【申某1】', {exact:true}).count(), 0);
 });

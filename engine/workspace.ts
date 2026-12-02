@@ -822,6 +822,9 @@ function editMapping(state: Workspace, group: Group, change: Change, used: Set<s
     options.push({groupId: target.id, whole, selected});
   }
   const {mode: choice, targetId} = change.resolution ?? {};
+  if (!reason && (choice === 'whole' || choice === 'selected')) {
+    return {issue: {message: '原范围或映射已变化，请重新确认并入目标。', staleResolution: true}};
+  }
   const canRetain = reason === 'range' || reason === 'value';
   const validTarget = (choice === 'whole' || choice === 'selected') && options.some(option => option.groupId === targetId && option[choice]);
   if (reason && !(choice === 'retain' && canRetain) && !validTarget) {

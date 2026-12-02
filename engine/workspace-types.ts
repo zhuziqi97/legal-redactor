@@ -29,6 +29,7 @@ export type CodeOccupant = {groupId: string; code: string; kind: 'primary' | 'al
 export type AliasTarget = {original: string; code: string};
 export type TargetCodeChoice = {original: string; codes: {code: string; count: number}[]};
 export type Issue = {
+  staleResolution?: boolean;
   message: string; materialId?: string; itemId?: number; start?: number; end?: number;
   positions?: Occurrence[]; stalePreview?: boolean;
   targetCodeChoices?: TargetCodeChoice[];

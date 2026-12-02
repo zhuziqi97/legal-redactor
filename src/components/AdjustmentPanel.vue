@@ -425,6 +425,8 @@ function resolve(mode: 'whole' | 'selected' | 'retain', targetId?: string) {
           </select>
         </label>
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+        <button v-if="previewIssue?.staleResolution" class="button small quiet" :disabled="editingLocked"
+          @click="returnToCode">重新确认</button>
         <section v-if="needsConflictChoice" class="edit-conflicts" aria-label="映射冲突">
           <h3>映射冲突</h3>
           <p>{{ mergePrompt?.message }}</p>
