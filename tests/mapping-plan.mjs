@@ -23,6 +23,17 @@ function workspace(initial) {
   return {run, add, preview, apply, search, edit};
 }
 
+test('批量补找跳过遮盖和部分重叠，保留待核及未标注的最长同起点词', async () => {
+  const w = workspace();
+  await w.add('📝申博元、申博元、申博、申博元。');
+  const [masked, pending] = await w.search('申博元');
+  await w.apply({mode:'create', type:'person', positions:[masked]});
+  await w.apply({mode:'review', positions:[pending]});
+  const found = await w.run({op:'searchUnmasked', words:['申博', '申博元', '申博', '']});
+  assert.deepEqual(found.map(row => [row.original, row.action]), [['申博元', 'review'], ['申博', null], ['申博元', null]]);
+  assert.equal(found[0].start, pending.start);
+});
+
 test('给已有别称补绑位置时，预览和确认都复用别称代号', async () => {
   const w = workspace();
   const first = await w.add('被询问人：张甲\n问：你以前叫什么？\n答：我以前叫小宁。');

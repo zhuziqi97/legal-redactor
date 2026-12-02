@@ -167,6 +167,36 @@ function search(state: Workspace, request: Extract<Request, {op: 'search'}>) {
   return found;
 }
 
+function searchUnmasked(state: Workspace, words: string[]) {
+  const terms = [...new Set(words)].filter(word => word && trim(word) === word)
+    .map(word => ({word, size: length(word)}));
+  const found: Occurrence[] = [];
+  for (const doc of state.materials) {
+    if (!doc.decisions) continue;
+    const ordered = [...doc.decisions].sort((a, b) => a.start - b.start);
+    const ends = ordered.map(row => row.end);
+    const matches: {start: number; end: number; row?: Row}[] = [];
+    for (const {word, size} of terms) {
+      for (let start = indexOf(doc.text, word); start >= 0; start = indexOf(doc.text, word, start + size)) {
+        const end = start + size;
+        const row = ordered[bisect(ends, start, true)];
+        if (!row || row.start >= end) matches.push({start, end});
+        else if (row.start === start && row.end === end && row.action === 'review' && !row.group) {
+          matches.push({start, end, row});
+        }
+      }
+    }
+    matches.sort((a, b) => a.start - b.start || b.end - a.end);
+    let previousEnd = 0;
+    for (const match of matches) {
+      if (match.start < previousEnd) continue;
+      found.push(occurrence(doc, match.row ?? match));
+      previousEnd = match.end;
+    }
+  }
+  return found;
+}
+
 function editSuggestions(state: Workspace, request: Extract<Request, {op: 'editSuggestions'}>) {
   const word = request.text;
   if (!trim(word)) return [];
@@ -1018,6 +1048,7 @@ type Output = {output: string; sourcePaths: string[]; filename: string} | {issue
 export type WorkspaceReplies = {
   view: ViewResult;
   search: ReturnType<typeof search>;
+  searchUnmasked: ReturnType<typeof searchUnmasked>;
   editSuggestions: ReturnType<typeof editSuggestions>;
   candidate: ReturnType<typeof candidate>;
   previewAdjustment: ReturnType<typeof previewAdjustment>;
@@ -1062,6 +1093,7 @@ export async function runWorkspace(state: Workspace, request: Request, scan?: Sc
   // The caller owns the committed snapshot. Only a returned state may replace it.
   const op = request.op;
   if (op === 'search') return search(state, request);
+  if (op === 'searchUnmasked') return searchUnmasked(state, request.words);
   if (op === 'editSuggestions') return editSuggestions(state, request);
   if (op === 'view') return {view: workspaceView(state)};
   if (op === 'candidate') return candidate(lookupMaterial(state, request.materialId), request.start, request.end);

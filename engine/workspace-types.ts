@@ -47,6 +47,7 @@ export type Change = {
 export type Request =
   | {op: 'view' | 'undo'}
   | {op: 'search'; text: string; materialId?: string | null}
+  | {op: 'searchUnmasked'; words: string[]}
   | {op: 'editSuggestions'; groupId: string; text: string; original: string; origin?: Position}
   | {op: 'candidate'; materialId: string; start: number; end: number}
   | {op: 'previewAdjustment'; change: Change}
