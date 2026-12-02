@@ -16,6 +16,7 @@ const { projectChanged, serialize } = require('./workspace-session.cjs') as type
 
 type AnalysisDependencies = {
   nativeModel?: string;
+  ruleExecutable?: string;
   rulesOnly: boolean;
   preference: () => Preferences['inference'];
   diagnose: (record: Record<string, unknown>) => void;
@@ -24,9 +25,12 @@ type AnalysisDependencies = {
   inferenceTimeouts: { prepareMs: number; firstPredictMs: number; predictMs: number };
 };
 
-function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusChanged, idleReleaseMs,
+function createAnalysis({nativeModel, ruleExecutable, rulesOnly, preference, diagnose, statusChanged, idleReleaseMs,
   inferenceTimeouts}: AnalysisDependencies) {
-  const nativeEnabled = !!nativeModel && existsSync(join(nativeModel, 'otter.onnx'));
+  const macbert = !!nativeModel && existsSync(join(nativeModel, 'encoder_config.json'));
+  const nativeEnabled = !!nativeModel && (macbert
+    ? !!ruleExecutable && existsSync(ruleExecutable) && existsSync(join(nativeModel, 'cpu_fp32_folded.onnx'))
+    : existsSync(join(nativeModel, 'otter.onnx')));
 
   type InferenceRoute = {reusedSession: boolean; loadMs: number};
   type InferencePending = {
@@ -93,7 +97,7 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
     const allowed = new Set(inferenceBackends(process.platform, process.arch));
     try {
       const { devices, backends } = await infer('discover') as {devices: InferenceDevice[]; backends: string[]};
-      detectedDevices = devices.filter(device => allowed.has(device.backend));
+      detectedDevices = devices.filter(device => allowed.has(device.backend) && (!macbert || device.backend === 'dml'));
       diagnose({stage: 'inference-environment', backends, options: detectedDevices.map(device => device.backend),
         elapsedMs: performance.now() - started});
     } catch (error) {
@@ -176,7 +180,7 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
     progress?: (phase: string) => void, owner?: Session, timeoutMs?: number, cpuThreads = 0) {
     clearTimeout(idleTimer);
     const id = ++inferenceId;
-    const message = op === 'discover' ? { id, op } : { id, op, directory: nativeModel, device, cpuThreads, ...input };
+    const message = op === 'discover' ? { id, op } : { id, op, directory: nativeModel, device, cpuThreads, macbert, ...input };
     return new Promise((resolve, reject) => {
       inferencePending.set(id, { resolve, reject, progress, owner, message, op, device, timeoutMs });
       inferenceWorker().postMessage(message);
@@ -347,7 +351,8 @@ function createAnalysis({nativeModel, rulesOnly, preference, diagnose, statusCha
           assertCurrent();
           return {base: session.state, analysisRevision: session.analysisRevision};
         });
-        const prepared = await requestWorkspace(analysis, {state: base, request: input, provider: device.id, rulesOnly},
+        const prepared = await requestWorkspace(analysis, {state: base, request: input, provider: device.id, rulesOnly,
+          ruleExecutable: macbert && !rulesOnly ? ruleExecutable : undefined},
           phase, device, watchdog, requestedThreads);
         if (typeof prepared !== 'object' || !('state' in prepared) || !prepared.state) throw new Error('未收到材料识别结果。');
         const next = prepared.state;

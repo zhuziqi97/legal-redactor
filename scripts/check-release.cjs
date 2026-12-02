@@ -25,6 +25,7 @@ async function main(executable, version) {
       packaged:app.isPackaged, version:app.getVersion(), resources:process.resourcesPath,
     }));
     assert.deepEqual(info, {packaged:true, version});
+    const macbert = await access(join(resources, 'macbert', 'manifest.json')).then(() => true, () => false);
     for (const name of ['LICENSE', 'ThirdPartyNotices.txt']) {
       const license = join('licenses', 'onnxruntime', name);
       assert.deepEqual(await readFile(join(resources, license)), await readFile(join(__dirname, '..', license)),
@@ -53,7 +54,10 @@ async function main(executable, version) {
     page.on('pageerror', error => pageErrors.push(error.message));
     const sourcePath = join(profile, '离线测试.docx');
     const sourceText = '姓名：\n张甲\n联系电话：13800138000\n业务流水号：2031021800004271\n'
-      + '统一社会信用代码：91000000MA0REDAC1X\n备注：材料已核对。';
+      + '统一社会信用代码：91000000MA0REDAC1X\n备注：材料已核对。'
+      + (macbert ? '\n她随后与李红一起离开了办公室。\n问：你当时用的微信号是什么？\n答：是“qinghe_82”。'
+        + '\n问：付款卡最后四位是多少？\n答：7316。\n问：设备编号是什么？\n答：HW-7316。'
+        + '\n本判决为终审判决。\n审判长 张三华\n二〇二六年十一月二十日' : '');
     await writeFile(sourcePath, await makeDocx(sourceText.split('\n')
       .map(line => `<w:p><w:r><w:t>${line}</w:t></w:r></w:p>`).join('')));
     await desktop.evaluate(({dialog}, path) => {
@@ -79,9 +83,17 @@ async function main(executable, version) {
     assert.match(output, /姓名：\n【张某1】/u);
     assert.match(output, /业务流水号：2031021800004271\n统一社会信用代码：【信用代码1】/u);
     assert.match(output, /备注：材料已核对。/u);
+    if (macbert) {
+      assert.doesNotMatch(output, /李红|qinghe_82|张三华/u);
+      assert.match(output, /答：是“【社交账号\d+】”。/u);
+      assert.match(output, /答：【尾号\d+】。/u);
+      assert.match(output, /答：HW-7316。/u);
+      assert.match(output, /审判长 【张某\d+】/u);
+    }
     assert.equal(output, await page.locator('#output-text').textContent());
     const diagnostics = (await readFile(join(profile, 'diagnostics.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
     assert.ok(diagnostics.some(row => row.stage === 'analysis' && row.native && row.evaluated > 0));
+    assert.ok(diagnostics.some(row => row.stage === 'analysis-view' && row.provider === 'cpu' && !row.usedFallback));
     assert.deepEqual(pageErrors, []);
     console.log(`LegalRedactor ${version} · ${process.platform} ${process.arch} · backend bundle, DOCX import, CPU inference and TXT export passed.`);
   } catch (error) {

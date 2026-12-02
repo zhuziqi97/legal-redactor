@@ -43,6 +43,8 @@ npm start
 
 运行 `npm test` 执行测试。
 
+MacBERT 预览版可从便携包提取 `resources/macbert` 和 `resources/macbert-rules`。开发模式下将 `REDACTOR_ONNX_DIR` 指向前者，将 `REDACTOR_MACBERT_RULES` 指向后者里的规则可执行文件。
+
 ## 反馈与贡献
 
 欢迎在 [GitHub Issues](https://github.com/zhuziqi97/legal-redactor/issues) 反馈问题和提出建议，也欢迎提交 Pull Request。

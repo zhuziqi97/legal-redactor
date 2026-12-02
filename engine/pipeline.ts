@@ -30,6 +30,8 @@ export type Registry = Record<string, Registered>;
 type Allocation = {reserved?: Set<string>; areas?: Map<string, string>};
 export type Scan = (text: string, free: Passage[], known: Hit[]) => Promise<Hit[]> | Hit[];
 export type Plan = [rows: Decision[], objects: Registry, relations: Relation[]];
+export type PlanBuilder = (text: string, registry: Registry, doc: string, displays: Record<string, string>,
+  reserved: Set<string>, areas: Map<string, string>) => Promise<{plan: Plan; values: SourceValue[]}>;
 
 const personAction = rule('表示|同意|拒绝|承认|否认|签字|签署|随后|称|说');
 const bodyPart = rule('(?:头|面|颈|肩|胸|背|腹|腿)部|手臂');

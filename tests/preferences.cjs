@@ -131,6 +131,7 @@ test('版本检查按数字比较正式版本，并使用当前平台的发行�
   assert.deepEqual(describeRelease(release, '0.0.9', 'win32', 'x64').status, {kind:'available', version:'0.0.10', size:1_345_000_000});
   assert.deepEqual(describeRelease(release, '0.0.9', 'darwin', 'arm64').status, {kind:'unavailable', version:'0.0.10'});
   assert.deepEqual(describeRelease(release, '0.0.10', 'win32', 'x64').status, {kind:'current'});
+  assert.equal(describeRelease(release, '0.0.10-pre.1', 'win32', 'x64').status.kind, 'available');
 });
 
 test('重复检查合并，关闭自动检查时中止后台请求', async () => {

@@ -79,7 +79,7 @@ def stage_docx_dependencies(app):
                 raise ValueError(f"{package} has an unlocked dependency: {name}")
 
 
-def stage(target, inputs, staging, model, windows_crt):
+def stage(target, inputs, staging, model, windows_crt, rules=None):
     metadata = json.loads((PROJECT / "package.json").read_text(encoding="utf-8"))
     spec = TARGETS[target]
     platform, arch, token_abi = spec["electron"], spec["arch"], spec["token_abi"]
@@ -125,10 +125,16 @@ def stage(target, inputs, staging, model, windows_crt):
     if target == "windows":
         for dll in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
             shutil.copy2(windows_crt / dll, folder)
-    (resources / "otter").mkdir()
-    for required in ("config.json", "otter.onnx", "tokenizer.json", "README.md"):
-        shutil.copy2(model / required, resources / "otter" / required)
-    shutil.copy2(PROJECT / "LICENSE", resources / "otter" / "LICENSE")
+    if rules is not None:
+        shutil.copytree(model, resources / "macbert")
+        shutil.copytree(rules, resources / "macbert-rules")
+        model_notice = "??????????? MacBERT??????????? macbert ???\n"
+    else:
+        (resources / "otter").mkdir()
+        for required in ("config.json", "otter.onnx", "tokenizer.json", "README.md"):
+            shutil.copy2(model / required, resources / "otter" / required)
+        shutil.copy2(PROJECT / "LICENSE", resources / "otter" / "LICENSE")
+        model_notice = "识别模型为 whoisjones/otter-cross-mmbert，模型卡与 Apache-2.0 许可见随包 otter 目录。\n"
     shutil.copy2(PROJECT / "LICENSE", resources / "legal-redactor-LICENSE")
     shutil.copy2(PROJECT / "NOTICE", resources / "legal-redactor-NOTICE")
     shutil.copy2(PROJECT / "engine" / "pinyin-LICENSE.txt", resources / "pypinyin-LICENSE.txt")
@@ -145,8 +151,8 @@ def stage(target, inputs, staging, model, windows_crt):
         "包内带有脱敏引擎、本地识别模型和推理组件。可以使用 CPU 离线识别。\n"
         "GPU 加速需要兼容的设备、驱动和对应的运行库。\n"
         "通过「文件」菜单保存或打开项目，可继续复核。对外可导出脱敏 TXT。\n\n"
-        "Electron 和 Chromium 许可随其分发文件保存。识别模型为 whoisjones/otter-cross-mmbert，"
-        "模型卡与 Apache-2.0 许可见 resources/otter/。\n"
+        "Electron 和 Chromium 许可随其分发文件保存。\n"
+        + model_notice
     )
     (folder / "使用说明.txt").write_text(instructions, encoding="utf-8")
     return folder
@@ -159,10 +165,11 @@ def main():
     parser.add_argument("--staging", required=True, type=Path)
     parser.add_argument("--model", required=True, type=Path)
     parser.add_argument("--windows-crt", type=Path)
+    parser.add_argument("--rules", type=Path)
     args = parser.parse_args()
     if args.target == "windows" and args.windows_crt is None:
         parser.error("--windows-crt is required for Windows")
-    print(stage(args.target, args.inputs, args.staging, args.model, args.windows_crt))
+    print(stage(args.target, args.inputs, args.staging, args.model, args.windows_crt, args.rules))
 
 
 if __name__ == "__main__":

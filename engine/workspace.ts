@@ -2,7 +2,8 @@ import { overlap, type Relation } from './context.js';
 import { availableDisplay, displayBase, projectAreas } from './display.js';
 import { NUMBER_KINDS, PERSON_VALUE, TITLE } from './field-rules.js';
 import { hit, readFields, typicalName, type Hit, type Layout } from './fields.js';
-import { buildPlan, completeNumber, labels, normalized, reviewDecisions, sourceValues, validCode, type Action, type Scan } from './pipeline.js';
+import { buildPlan, completeNumber, labels, normalized, reviewDecisions, sourceValues, validCode,
+  type Action, type PlanBuilder, type Registry, type Scan } from './pipeline.js';
 import { amend, checkedOutput, displayCode, requireDecisions, viewMaterial } from './review.js';
 import { project, projectRelation, revisionBlocks, revisionRanges } from './revision.js';
 import { bisect, indexOf, keyOf, length, rule, slice, trim } from './text.js';
@@ -95,6 +96,18 @@ function addMaterial(state: Workspace, request: Extract<Request, {op: 'add'}>) {
   state.activeId = String(index);
 }
 
+function storedIdentity(value: string): [string, string] | undefined {
+  if (!value.startsWith('\0')) return;
+  try {
+    const pair: unknown = JSON.parse(value.slice(1));
+    if (Array.isArray(pair) && pair.length === 2 && pair.every(item => typeof item === 'string')) {
+      return [pair[0], pair[1]];
+    }
+  } catch {
+    // Older projects may store arbitrary original text as an ordinary match.
+  }
+}
+
 function reuseRegistry(state: Workspace, excludeMaterial?: string) {
   const matches = new Map<string, {kind: string; value: string; groups: Set<string>}>();
   for (const doc of state.materials) {
@@ -108,7 +121,7 @@ function reuseRegistry(state: Workspace, excludeMaterial?: string) {
     }
   }
   const known = new Map<string, string>();
-  const records: Record<string, {kind: string; value: string; identity: null; replacement: string; scope: null}> = {};
+  const records: Registry = {};
   const names: Record<string, string> = Object.create(null);
   let next = 1;
   for (const [key, {kind, value, groups}] of matches) {
@@ -116,7 +129,11 @@ function reuseRegistry(state: Workspace, excludeMaterial?: string) {
     const id = groups.values().next().value!;
     const code = state.groups[id].code;
     known.set(key, id);
-    if (kind === 'person') names[value] = code;
+    const identified = storedIdentity(value);
+    if (identified) {
+      const [raw, identity] = identified;
+      records[String(next++)] = {kind, value: raw, identity, replacement: code, scope: null};
+    } else if (kind === 'person') names[value] = code;
     else records[String(next++)] = {kind, value, identity: null, replacement: code, scope: null};
   }
   return {known, records, names};
@@ -444,7 +461,7 @@ function relationKey(link: Relation) {
 }
 
 async function scanMaterial(state: Workspace, doc: Material, newId: NewId, scan?: Scan,
-  edit?: {previous: PreviousReview; changes: ReturnType<typeof collectRevision>}) {
+  edit?: {previous: PreviousReview; changes: ReturnType<typeof collectRevision>}, planBuilder?: PlanBuilder) {
   if (doc.decisions && !edit) throw new Error('这份材料已经识别。');
   const detached = detachedOriginals(state);
   const registry = reuseRegistry(state);
@@ -476,9 +493,10 @@ async function scanMaterial(state: Workspace, doc: Material, newId: NewId, scan?
   ] : scan;
   const areas = areasFor(state);
   const layout = changes?.layout ?? readFields(doc.text);
-  const [raw, objects, relations] = await buildPlan(doc.text, records, localScan, doc.id, names, layout,
+  const external = planBuilder && await planBuilder(doc.text, records, doc.id, names, used, areas);
+  const [raw, objects, relations] = external?.plan ?? await buildPlan(doc.text, records, localScan, doc.id, names, layout,
     {reserved: used, areas});
-  doc.sourceValues = changes?.values ?? sourceValues(layout);
+  doc.sourceValues = external?.values ?? changes?.values ?? sourceValues(layout);
   const {rows, links: supported} = reviewDecisions(doc.text, relations, raw);
   const retained: Row[] = [];
   const documentUpdates = new Set<(typeof rows)[number]>();
@@ -535,6 +553,7 @@ async function scanMaterial(state: Workspace, doc: Material, newId: NewId, scan?
     });
   doc.decisions = [...retained, ...fresh];
   const local = new Map<string, Group>();
+  const plannedGroups = new Map<string, Group>();
   const waiting: [Row, Relation][] = [];
   const links = new Map(supported.filter(link => link.type !== '证件').map(link => [link.start, link]));
   const at = new Map(doc.decisions.map(row => [row.start, row]));
@@ -548,7 +567,11 @@ async function scanMaterial(state: Workspace, doc: Material, newId: NewId, scan?
     }
     const record = row.object ? objects[row.object] : undefined;
     let match: Row['match'];
-    if (row.type === 'person') {
+    if (external && record?.identity) {
+      match = [row.type, '\0' + JSON.stringify([record.value, record.identity])];
+    } else if (external && row.reason === '同名归属待核') {
+      // No automatic match may bind an unresolved name to an existing identity.
+    } else if (row.type === 'person') {
       const name = row.reason === '裁判署名' ? row.original.replace(/\s/gu, '') : row.original;
       if (name === row.name && PERSON_VALUE.fullmatch(name) && typicalName(name) &&
         !TITLE.fullmatch(name) && !shortName.fullmatch(name)) match = ['person', name];
@@ -560,8 +583,10 @@ async function scanMaterial(state: Workspace, doc: Material, newId: NewId, scan?
     const key = keyOf(...(match ?? [row.type, row.replacement]));
     const old = moved.get(keyOf(row.start, row.end));
     const knownId = (match && known.get(key)) ||
-      (old?.type === row.type && old.action === 'replace' && !old.definitions?.length && !old.aliasType ? old.group : null);
-    let group = (knownId && state.groups[knownId]) || local.get(key);
+      (old?.type === row.type && old.action === 'replace' && !old.definitions?.length && !old.aliasType &&
+        (!external || old.match?.[1] === match?.[1]) ? old.group : null);
+    const plannedKey = keyOf(row.type, row.replacement);
+    let group = (knownId && state.groups[knownId]) || local.get(key) || (external && plannedGroups.get(plannedKey));
     if (!group) {
       if (record?.areas) for (const [name, label] of Object.entries(record.areas)) areas.set(name, label);
       const allocated = used.has(row.replacement) ? allocateCode(row.type, row.original, used, areas)
@@ -570,6 +595,7 @@ async function scanMaterial(state: Workspace, doc: Material, newId: NewId, scan?
       group = newGroup(state, row.type, row.original, allocated.code, newId, allocated.areas);
       local.set(key, group);
     }
+    if (external) plannedGroups.set(plannedKey, group);
     attachScanRow(row, group, group.code, literal);
   }
   for (const [row, link] of waiting) {
@@ -1031,7 +1057,7 @@ export type WorkspaceWorkerReply = WithState<WorkspaceReplies[Request['op']]>;
 const randomGroupId = () => crypto.randomUUID().replaceAll('-', '');
 
 export async function analyzeMaterial(state: Workspace, request: Extract<Request, {op: 'scan' | 'reviseMaterial'}>,
-  scan?: Scan, newId: NewId = randomGroupId) {
+  scan?: Scan, newId: NewId = randomGroupId, planBuilder?: PlanBuilder) {
   const doc = lookupMaterial(state, request.materialId);
   const revision = doc.revision ?? 1;
   if (request.op === 'reviseMaterial') {
@@ -1043,11 +1069,11 @@ export async function analyzeMaterial(state: Workspace, request: Extract<Request
       changes: collectRevision(doc, text, readFields(text)),
     } : undefined;
     doc.text = text;
-    await scanMaterial(state, doc, newId, scan, edit);
+    await scanMaterial(state, doc, newId, scan, edit, planBuilder);
     doc.revision = revision + 1;
   } else {
     if ((request.revision ?? revision) !== revision) throw new Error('材料已更新，请分析最新修订。');
-    await scanMaterial(state, doc, newId, scan);
+    await scanMaterial(state, doc, newId, scan, undefined, planBuilder);
   }
   delete doc.previousOutput;
   delete doc.previousReview;
